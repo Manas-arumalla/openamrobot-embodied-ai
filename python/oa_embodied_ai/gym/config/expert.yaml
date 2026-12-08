@@ -1,0 +1,21 @@
+# Scripted expert (RC2-AG03): settings of expert.py. Positions are in the world frame.
+schema_version: 1
+side: left
+via_position: [0.59, 0.16, 0.93]   # m; hand pose behind the shelf edge, yaw 0. Without it the fingers hit the shelf or the tote
+grasp_above_centre_m: 0.035        # pick.py uses 0.025, which passes the tote by only 2 mm; 0.045 is out of reach
+approach_distance_m: 0.08          # as in pick.py
+raise_m: 0.05                      # with the arm: the action has no lift column. The task needs 0.03
+open_rad: 0.6                      # opening of the finger joint, as in pick.py; the hand's own sign comes from the joint layout
+closed_rad: 0.0
+phase_s: {via: 3.0, pregrasp: 1.5, approach: 1.5, close: 1.0, raise: 2.7}   # then hold until the episode ends
+joint_margin_rad: 0.001            # stay this far inside every joint limit
+# Tighter limits per joint. Joints 2 and 6 stay 3 degrees off their mechanical stops (-190..10 and -45..45); without this the
+# expert goes to +9.9 and -43.2. PLACEHOLDER, not measured: 3 degrees is the 0.05 rad (2.9 degrees) that openamr-upperbody-sw
+# issue #17 asks of planned poses, rounded up; the issue gives no reason for 0.05. The stops are design values (Enactic's drawing).
+# To replace it, measure on the real arm: zeroing error + overshoot or sag + some reserve.
+# Not a safety limit: it binds only this expert, not a trained policy. The robot's control software has to enforce its own.
+joint_limits_deg: {left_joint_2: [-187, 7], left_joint_6: [-42, 42]}
+ik_tolerance: {position_m: 0.001, rotation_rad: 0.01}
+stand_in: >-
+  Tuned on the single-hull fingers of the pinned scene. Re-check when the finger collision variant is chosen (ub #111).
+  The 3 degree margin on joints 2 and 6 is a placeholder until it is measured on the real arm.
