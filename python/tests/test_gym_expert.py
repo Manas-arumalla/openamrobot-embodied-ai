@@ -28,7 +28,7 @@ class RecordingIk:
 
 def observation(yaw=0.2):
     pose = np.array([0.75, 0.1, 0.895, math.cos(yaw / 2), 0.0, 0.0, math.sin(yaw / 2)])
-    return Observation(images={}, state=np.zeros(LAYOUT.dim), time_s=0.0, privileged={"object_pose": pose})
+    return Observation(images={}, state=np.zeros(LAYOUT.dim), time_s=0.0, privileged={"target_product": pose})
 
 
 def play(expert, steps):

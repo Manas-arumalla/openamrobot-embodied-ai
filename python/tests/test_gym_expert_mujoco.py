@@ -37,7 +37,8 @@ def test_picks_from_home_without_clipping(backend, index):
 
 def test_fails_on_a_product_out_of_reach(backend):
     scenario = sample_scenarios("train", 1)[0]
-    far = replace(scenario, object_pose=(1.6,) + tuple(scenario.object_pose[1:]))
+    body = backend.task.object_body
+    far = replace(scenario, objects={body: (1.6,) + tuple(scenario.objects[body][1:])})
     expert = ScriptedExpert(backend.layout, MujocoIk(backend))
     expert.act(backend.reset(far))
     assert "out of reach" in expert.plan_error

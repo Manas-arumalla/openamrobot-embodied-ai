@@ -73,7 +73,7 @@ def corners():
     cfg = load_sampler()
     x, y, z = cfg.nominal_position
     return [replace(sample_scenarios("train", 1)[0], id=f"corner dx {dx:+.3f} dy {dy:+.3f} yaw {yaw:+.2f}",
-                    object_pose=(x + dx, y + dy, z, math.cos(yaw / 2), 0.0, 0.0, math.sin(yaw / 2)))
+                    objects={cfg.body: (x + dx, y + dy, z, math.cos(yaw / 2), 0.0, 0.0, math.sin(yaw / 2))})
             for dx, dy, yaw in itertools.product(cfg.x_offset, cfg.y_offset, cfg.yaw)]
 
 
