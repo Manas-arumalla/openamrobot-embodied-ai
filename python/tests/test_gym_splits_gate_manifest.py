@@ -7,7 +7,8 @@ from dataclasses import replace
 import pytest
 import yaml
 
-from oa_embodied_ai.gym import gate as g
+from oa_embodied_ai.evaluation import gate as g
+from oa_embodied_ai.gym.gate import load_gate
 from oa_embodied_ai.gym import manifest as m
 from oa_embodied_ai.gym import splits as s
 from oa_embodied_ai.gym.spec import PICK_LIFT, TASKS_DIR
@@ -55,13 +56,13 @@ RAN_ON = {"expansion_sha256": "e" * 64, "model_sha256": "m" * 64, "upperbody_sw"
 def judge(outcomes, scenario_set=None, backend_info=RAN_ON):
     """Judge the outcomes as the first scenarios of the set."""
     scenario_set = scenario_set or held_out_set()
-    return g.judge([replace(o, scenario=x) for o, x in zip(outcomes, scenario_set.scenarios)], g.load_gate(), scenario_set,
+    return g.judge([replace(o, scenario=x) for o, x in zip(outcomes, scenario_set.scenarios)], load_gate(), scenario_set,
                    backend_info=backend_info)
 
 
 def test_gate_needs_every_test_scenario_exactly_once():
     good = [replace(outcome(), scenario=x) for x in held_out_set().scenarios]
-    gate = g.load_gate()
+    gate = load_gate()
     assert g.judge(good, gate, held_out_set(), backend_info=RAN_ON).result == g.PASS
     assert g.judge(good[1:], gate, held_out_set(), backend_info=RAN_ON).result == g.INCOMPLETE
     unknown = g.judge(good, gate, held_out_set())   # no backend facts: which robot and scene is not known
@@ -80,7 +81,7 @@ def test_gate_needs_every_test_scenario_exactly_once():
 
 
 def test_gate_is_the_r6_proposed_gate():
-    gate = g.load_gate()
+    gate = load_gate()
     assert (gate.heldout_episodes, gate.min_success_rate, gate.max_prohibited_collisions, gate.max_joint_limit_violations) \
         == (100, 0.80, 0, 0)
 
@@ -102,7 +103,7 @@ def test_gate_pass_fail_incomplete():
 
 def test_manifest_records_the_pin_the_versions_and_every_stand_in():
     scene, layout, cameras, task = m.load_scene(), load_joint_layout(), load_camera_map(), load_task(PICK_LIFT)
-    manifest = m.build_manifest(scene, layout, cameras, task, g.load_gate(), backend="fake")
+    manifest = m.build_manifest(scene, layout, cameras, task, load_gate(), backend="fake")
     assert manifest["scene"]["commit"] == scene["commit"] and len(scene["commit"]) == 40
     assert manifest["dataset"] == {"lerobot_version": "0.6.1", "format": "v3.0"}
     assert manifest["licences"]["lerobot"]["revision"] == "v0.6.1"   # the exporter's, not the scene's
@@ -226,7 +227,7 @@ def test_a_file_a_patch_changes_is_read_as_the_patched_tree_has_it(tmp_path):
 def test_a_task_names_its_scene_and_has_its_own_gate(tmp_path):
     task = load_task(PICK_LIFT)
     assert task.scene == "grocery"
-    assert g.load_gate(PICK_LIFT).min_success_rate == 0.80
+    assert load_gate(PICK_LIFT).min_success_rate == 0.80
     source = (TASKS_DIR / PICK_LIFT / "task.yaml").read_text()
     for name, scene, ok in (("own-scene", "scene: my_scene.yaml", True), ("no-scene", "scene: nowhere", False)):
         folder = tmp_path / name
@@ -239,7 +240,7 @@ def test_a_task_names_its_scene_and_has_its_own_gate(tmp_path):
             with pytest.raises(ValueError, match="scene 'nowhere' not found"):
                 load_task(name, tmp_path)
     with pytest.raises(ValueError, match="has no gate"):
-        g.load_gate("own-scene", tmp_path)
+        load_gate("own-scene", tmp_path)
 
 
 def test_manifest_has_everything_needed_to_reproduce_a_run():

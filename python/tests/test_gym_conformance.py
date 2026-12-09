@@ -5,7 +5,8 @@ from dataclasses import replace
 import numpy as np
 import pytest
 
-from oa_embodied_ai.gym import gate as g
+from oa_embodied_ai.evaluation import gate as g
+from oa_embodied_ai.gym.gate import load_gate
 from oa_embodied_ai.gym import splits as s
 from oa_embodied_ai.gym.spec import PICK_LIFT
 from oa_embodied_ai.gym.conformance import check_backend
@@ -236,7 +237,7 @@ def test_rollout_and_gate_end_to_end_on_the_fake():
     for scenario in test_set.scenarios:
         episode = run_episode(backend, policy, scenario, task)
         outcomes.append(evaluate_episode(episode.records, backend.layout, task, scenario))
-    verdict = g.judge(outcomes, g.load_gate(), test_set, backend_info=backend.describe())
+    verdict = g.judge(outcomes, load_gate(), test_set, backend_info=backend.describe())
     assert verdict.result == g.PASS and verdict.success_rate == 1.0
 
     idle = run_episode(backend, HoldPolicy(), TRAIN_0, task)
