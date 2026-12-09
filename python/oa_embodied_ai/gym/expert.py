@@ -17,7 +17,7 @@ from typing import Callable, List, Mapping, Optional, Sequence, Tuple
 import numpy as np
 
 from oa_embodied_ai.gym.interfaces import Observation
-from oa_embodied_ai.gym.spec import CONFIG_DIR, JointLayout, load_yaml
+from oa_embodied_ai.gym.spec import CONFIG_DIR, PICK_LIFT, JointLayout, load_yaml
 from oa_embodied_ai.gym.task import load_task
 
 # (position, quaternion wxyz, start joints, lower, upper) -> (joints, position error in m, rotation error in rad).
@@ -67,7 +67,7 @@ class ScriptedExpert:
     def __init__(self, layout: JointLayout, ik: IkSolver, config: Optional[ExpertConfig] = None,
                  object_body: Optional[str] = None) -> None:
         self.layout, self.config, self._ik = layout, config or load_expert_config(), ik
-        self.object_body = object_body or load_task().object_body   # the body it picks, by name in observation.privileged
+        self.object_body = object_body or load_task(PICK_LIFT).object_body   # the body it picks, by name in observation.privileged
         names = layout.names
         self._arm = np.array([names.index(f"{self.config.side}_joint_{k}") for k in range(1, 8)])
         self._grip = names.index(f"{self.config.side}_gripper")

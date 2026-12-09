@@ -16,6 +16,7 @@ from dataclasses import asdict
 
 import numpy as np
 
+from oa_embodied_ai.gym.spec import PICK_LIFT
 from oa_embodied_ai.gym.backends.mujoco_ik import MujocoIk
 from oa_embodied_ai.gym.backends.mujoco_temp import TempMujocoBackend
 from oa_embodied_ai.gym.expert import ScriptedExpert, load_expert_config
@@ -24,6 +25,8 @@ from oa_embodied_ai.gym.manifest import build_manifest, load_scene
 from oa_embodied_ai.gym.rollout import run_episode
 from oa_embodied_ai.gym.scenarios import load_scenarios, scenario_path
 from oa_embodied_ai.gym.task import evaluate_episode, load_task
+
+TASK = load_task(PICK_LIFT)
 
 FIELDS = ("scenario", "seed", "policy", "success", "failure", "plan_error", "collisions", "limit_violations", "steps_to_success",
           "duration_s", "clipped_actions", "same_as_expert")
@@ -73,10 +76,10 @@ def play(name, policy, scenario):
     row = dict.fromkeys(FIELDS, "")
     row.update(scenario=scenario.id, seed=scenario.seed, policy=name, success=False)
     try:
-        records = run_episode(backend, policy, scenario, backend.task).records
+        records = run_episode(backend, policy, scenario, TASK).records
     except SimulationError as error:
         return dict(row, failure=f"invalid: {error}"), None
-    outcome = evaluate_episode(records, backend.layout, backend.task, scenario)
+    outcome = evaluate_episode(records, backend.layout, TASK, scenario)
     row.update(success=outcome.success, failure=outcome.failure or "", collisions=len(outcome.prohibited_collisions),
                limit_violations=len(outcome.joint_limit_violations), steps_to_success=outcome.steps_to_success or "",
                duration_s=round(outcome.duration_s, 3), clipped_actions=outcome.clipped_actions)
@@ -104,11 +107,11 @@ def main():
     parser.add_argument("--workers", type=int, default=6)
     args = parser.parse_args()
 
-    scenario_set = load_scenarios(scenario_path(load_task().name, args.split))
+    scenario_set = load_scenarios(scenario_path(TASK.name, args.split))
     scenarios = scenario_set.scenarios[:args.count]
     config, backend = load_expert_config(), open_backend()
     backend.reset(scenarios[0])
-    manifest = build_manifest(load_scene(), backend.layout, backend.cameras, backend.task, backend=type(backend).__name__,
+    manifest = build_manifest(load_scene(), backend.layout, backend.cameras, TASK, backend=type(backend).__name__,
                               scenario_sets=[scenario_set], backend_info=backend.describe(),
                               extra_stand_ins=[f"expert: {config.stand_in}"] if config.stand_in else [])
     backend.close()

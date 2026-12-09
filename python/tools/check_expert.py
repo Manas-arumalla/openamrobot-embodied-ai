@@ -17,12 +17,15 @@ from dataclasses import replace
 
 import numpy as np
 
+from oa_embodied_ai.gym.spec import PICK_LIFT
 from oa_embodied_ai.gym.backends.mujoco_ik import MujocoIk
 from oa_embodied_ai.gym.backends.mujoco_temp import TempMujocoBackend
 from oa_embodied_ai.gym.expert import ScriptedExpert, load_expert_config
 from oa_embodied_ai.gym.rollout import run_episode
 from oa_embodied_ai.gym.scenarios import load_sampler, load_scenarios, sample_scenarios, scenario_path
 from oa_embodied_ai.gym.task import evaluate_episode, load_task
+
+TASK = load_task(PICK_LIFT)
 
 CLEARANCE_CAP_M = 0.10
 
@@ -61,8 +64,8 @@ def run(scenario):
         if "close" in expert.phases and expert._step <= expert.phases.index("close"):
             nearest[0] = min(nearest[0], clearance())
 
-    episode = run_episode(backend, expert, scenario, backend.task, on_step=watch)
-    outcome = evaluate_episode(episode.records, backend.layout, backend.task)
+    episode = run_episode(backend, expert, scenario, TASK, on_step=watch)
+    outcome = evaluate_episode(episode.records, backend.layout, TASK)
     arm = np.degrees([r.action[:7] for r in episode.records])
     return {"id": scenario.id, "result": outcome.failure or "success", "plan_error": expert.plan_error, "nearest": nearest[0],
             "time": episode.records[-1].time_s, "clipped": sum(r.clipped for r in episode.records),
@@ -93,7 +96,7 @@ def main():
         x, y, z = config.via_position   # the via pose stays level with the grasp
         config = replace(config, grasp_above_centre_m=args.grasp_height,
                          via_position=(x, y, z + args.grasp_height - config.grasp_above_centre_m))
-    groups = {"corners": corners(), args.split: load_scenarios(scenario_path(load_task().name, args.split)).scenarios[:args.count]}
+    groups = {"corners": corners(), args.split: load_scenarios(scenario_path(TASK.name, args.split)).scenarios[:args.count]}
     with multiprocessing.get_context("spawn").Pool(args.workers, start_worker, (config,)) as pool:
         for name, scenarios in groups.items():
             rows = pool.map(run, scenarios, chunksize=1)

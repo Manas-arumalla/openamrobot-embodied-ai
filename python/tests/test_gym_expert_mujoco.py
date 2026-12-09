@@ -12,7 +12,10 @@ from oa_embodied_ai.gym.backends.mujoco_temp import TempMujocoBackend, scene_pat
 from oa_embodied_ai.gym.expert import ScriptedExpert  # noqa: E402
 from oa_embodied_ai.gym.rollout import run_episode  # noqa: E402
 from oa_embodied_ai.gym.scenarios import sample_scenarios  # noqa: E402
-from oa_embodied_ai.gym.task import evaluate_episode  # noqa: E402
+from oa_embodied_ai.gym.spec import PICK_LIFT  # noqa: E402
+from oa_embodied_ai.gym.task import evaluate_episode, load_task  # noqa: E402
+
+TASK = load_task(PICK_LIFT)
 
 if not scene_path().is_file():
     pytest.skip(f"scene not built: {scene_path()}", allow_module_level=True)
@@ -29,15 +32,15 @@ def backend(monkeypatch):
 @pytest.mark.parametrize("index", [0, 1])
 def test_picks_from_home_without_clipping(backend, index):
     expert = ScriptedExpert(backend.layout, MujocoIk(backend))
-    episode = run_episode(backend, expert, sample_scenarios("train", 1, start=index)[0], backend.task)
-    outcome = evaluate_episode(episode.records, backend.layout, backend.task)
+    episode = run_episode(backend, expert, sample_scenarios("train", 1, start=index)[0], TASK)
+    outcome = evaluate_episode(episode.records, backend.layout, TASK)
     assert outcome.success, (outcome.failure, expert.plan_error)
     assert not any(r.clipped for r in episode.records)
 
 
 def test_fails_on_a_product_out_of_reach(backend):
     scenario = sample_scenarios("train", 1)[0]
-    body = backend.task.object_body
+    body = TASK.object_body
     far = replace(scenario, objects={body: (1.6,) + tuple(scenario.objects[body][1:])})
     expert = ScriptedExpert(backend.layout, MujocoIk(backend))
     expert.act(backend.reset(far))
