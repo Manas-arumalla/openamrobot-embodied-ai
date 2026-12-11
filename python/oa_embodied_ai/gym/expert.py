@@ -17,7 +17,7 @@ from typing import Callable, List, Mapping, Optional, Sequence, Tuple
 import numpy as np
 
 from oa_embodied_ai.gym.interfaces import Observation
-from oa_embodied_ai.gym.spec import CONFIG_DIR, PICK_LIFT, JointLayout, load_yaml
+from oa_embodied_ai.gym.spec import CONFIG_DIR, PICK_LIFT, JointLayout, choice, gripper_joints, hand_side, load_yaml
 from oa_embodied_ai.gym.task import load_task
 
 # (position, quaternion wxyz, start joints, lower, upper) -> (joints, position error in m, rotation error in rad).
@@ -53,8 +53,8 @@ class ExpertConfig:
 
 def load_expert_config(path: pathlib.Path = CONFIG_DIR / "expert.yaml") -> ExpertConfig:
     data = load_yaml(path)
-    data.pop("schema_version", None)
-    return ExpertConfig(**dict(data, via_position=tuple(data["via_position"])))
+    values = {key: choice(data, key) for key in data["choices"]}   # each states its owner and basis
+    return ExpertConfig(**dict(values, via_position=tuple(values["via_position"]), stand_in=data.get("stand_in", "")))
 
 
 class PlanError(RuntimeError):
@@ -65,12 +65,16 @@ class ScriptedExpert:
     uses_privileged = True
 
     def __init__(self, layout: JointLayout, ik: IkSolver, config: Optional[ExpertConfig] = None,
-                 object_body: Optional[str] = None) -> None:
+                 object_body: Optional[str] = None, gripper_joint: Optional[str] = None) -> None:
         self.layout, self.config, self._ik = layout, config or load_expert_config(), ik
         self.object_body = object_body or load_task(PICK_LIFT).object_body   # the body it picks, by name in observation.privileged
         names = layout.names
-        self._arm = np.array([names.index(f"{self.config.side}_joint_{k}") for k in range(1, 8)])
-        self._grip = names.index(f"{self.config.side}_gripper")
+        # The hand's gripper joint is read from the robot's controller file; its arm is every other joint of that side in the layout.
+        grip = gripper_joint or gripper_joints()[self.config.side]
+        arm = [k for k, name in enumerate(names) if hand_side(name) == self.config.side and name != grip]
+        if grip not in names or len(arm) != 7:
+            raise ValueError(f"the layout has no {self.config.side} arm of 7 joints and gripper {grip}: {names}")
+        self._arm, self._grip = np.array(arm), names.index(grip)
         # 0 is closed; open is the hand's own far limit, which is negative on the right.
         self._grip_sign = 1.0 if layout.upper[self._grip] > -layout.lower[self._grip] else -1.0
         self._lower, self._upper = self._limits()

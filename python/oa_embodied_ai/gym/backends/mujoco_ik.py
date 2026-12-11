@@ -9,6 +9,8 @@ from typing import Tuple
 
 import numpy as np
 
+from oa_embodied_ai.gym.spec import gripper_joints, hand_side
+
 ITERATIONS = 5000   # converges slowly when a joint is at its limit: 400 stopped 2 mm short with joint 6 limited to -42 degrees
 DAMPING = 1e-4
 
@@ -20,7 +22,8 @@ class MujocoIk:
 
         self._mj, self._model, self._live = mujoco, backend.model, backend.data
         self._data = mujoco.MjData(backend.model)
-        joints = [j for j in backend.layout.joints if j.name.startswith(f"{side}_joint_")]
+        grip = gripper_joints()[side]
+        joints = [j for j in backend.layout.joints if hand_side(j.name) == side and j.name != grip]   # the arm, as in expert.py
         self._signs = np.array([j.sign for j in joints], dtype=np.float64)
         self._qpos = np.array([backend.model.joint(j.sim_joint).qposadr[0] for j in joints])
         self._dofs = np.array([backend.model.joint(j.sim_joint).dofadr[0] for j in joints])

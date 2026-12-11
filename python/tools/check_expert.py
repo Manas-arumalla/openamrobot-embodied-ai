@@ -1,7 +1,7 @@
 """Run the scripted expert from home and report success, clearance, joint ranges and time. A check for tuning config/expert.yaml.
 
     OA_UPPERBODY_SW=... python tools/check_expert.py --split train --count 100
-    ... --limits left_joint_1=-75,75 --limits left_joint_6=-40,40     (degrees; try tighter joint limits)
+    ... --limits openarm_left_joint1=-75,75 --limits openarm_left_joint6=-40,40     (degrees; try tighter joint limits)
     ... --grasp-height 0.025                                          (m above the product's centre)
 
 Always includes the corners of the scenario region. Never runs on the test split. Clearance is the smallest distance between the left

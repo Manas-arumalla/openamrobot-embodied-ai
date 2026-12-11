@@ -400,6 +400,22 @@ class RobotBodies:
     fingers: Mapping[str, Tuple[str, ...]]   # hand side -> finger bodies
 
 
+def gripper_joints(robot: str = DEFAULT_ROBOT, checkout: Optional[pathlib.Path] = None) -> Dict[str, str]:
+    """Each hand's gripper joint (`left`/`right` -> joint name): the joint of each gripper controller in the robot's controller file,
+    read at the pin. Reads no model, so it needs no MuJoCo."""
+    pin = robot_pin(robot)
+    controllers = pinned_yaml(pin["controllers_file"], pin, checkout)
+    found: Dict[str, str] = {}
+    for name, entry in controllers["controller_manager"]["ros__parameters"].items():
+        if not isinstance(entry, dict) or not str(entry.get("type", "")).endswith("GripperActionController"):
+            continue
+        side = hand_side(name)
+        if side is None or side in found:
+            raise ValueError(f"gripper controller {name}: cannot tell its hand")
+        found[side] = controllers[name]["ros__parameters"]["joint"]
+    return found
+
+
 def load_robot_bodies(robot: str = DEFAULT_ROBOT, checkout: Optional[pathlib.Path] = None) -> RobotBodies:
     pin = robot_pin(robot)
     model, controllers = _robot_files(pin, pathlib.Path(checkout or upperbody_checkout()))

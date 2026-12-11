@@ -5,7 +5,12 @@ from dataclasses import replace
 import numpy as np
 import pytest
 
-pytest.importorskip("mujoco")
+from _robot import robot_missing
+
+try:
+    import mujoco  # noqa: F401
+except ImportError:
+    robot_missing("MuJoCo is not installed", module=True)
 
 from oa_embodied_ai.gym.backends.mujoco_ik import MujocoIk  # noqa: E402
 from oa_embodied_ai.gym.backends.mujoco_temp import TempMujocoBackend, scene_path  # noqa: E402
@@ -15,10 +20,16 @@ from oa_embodied_ai.gym.scenarios import sample_scenarios  # noqa: E402
 from oa_embodied_ai.gym.spec import PICK_LIFT  # noqa: E402
 from oa_embodied_ai.gym.task import evaluate_episode, load_task  # noqa: E402
 
-TASK = load_task(PICK_LIFT)
+from oa_embodied_ai.gym.spec import RobotModelMissing  # noqa: E402
 
-if not scene_path().is_file():
-    pytest.skip(f"scene not built: {scene_path()}", allow_module_level=True)
+try:
+    TASK = load_task(PICK_LIFT)
+    SCENE = scene_path()
+except RobotModelMissing as missing:
+    robot_missing(str(missing), module=True)
+
+if not SCENE.is_file():
+    robot_missing(f"scene not built: {SCENE}", module=True)
 
 
 @pytest.fixture

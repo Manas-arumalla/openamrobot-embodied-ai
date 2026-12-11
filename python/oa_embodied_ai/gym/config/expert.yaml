@@ -1,21 +1,61 @@
-# Scripted expert (RC2-AG03): settings of expert.py. Positions are in the world frame.
+# Scripted expert (RC2-AG03): settings of expert.py. Positions are in the world frame. Every setting is a choice of AG03, with its
+# basis; the expert table (tools/expert_table.py) re-checks them after any change of backend, scene or fingers.
 schema_version: 1
-side: left
-via_position: [0.59, 0.16, 0.93]   # m; hand pose behind the shelf edge, yaw 0. Without it the fingers hit the shelf or the tote
-grasp_above_centre_m: 0.035        # pick.py uses 0.025, which passes the tote by only 2 mm; 0.045 is out of reach
-approach_distance_m: 0.08          # as in pick.py
-raise_m: 0.05                      # with the arm: the action has no lift column. The task needs 0.03
-open_rad: 0.6                      # opening of the finger joint, as in pick.py; the hand's own sign comes from the joint layout
-closed_rad: 0.0
-phase_s: {via: 3.0, pregrasp: 1.5, approach: 1.5, close: 1.0, raise: 2.7}   # then hold until the episode ends
-joint_margin_rad: 0.001            # stay this far inside every joint limit
-# Tighter limits per joint. Joints 2 and 6 stay 3 degrees off their mechanical stops (-190..10 and -45..45); without this the
-# expert goes to +9.9 and -43.2. PLACEHOLDER, not measured: 3 degrees is the 0.05 rad (2.9 degrees) that openamr-upperbody-sw
-# issue #17 asks of planned poses, rounded up; the issue gives no reason for 0.05. The stops are design values (Enactic's drawing).
-# To replace it, measure on the real arm: zeroing error + overshoot or sag + some reserve.
-# Not a safety limit: it binds only this expert, not a trained policy. The robot's control software has to enforce its own.
-joint_limits_deg: {left_joint_2: [-187, 7], left_joint_6: [-42, 42]}
-ik_tolerance: {position_m: 0.001, rotation_rad: 0.01}
+choices:
+  side:
+    value: left
+    owner: AG03
+    basis: "the product sits in front of the left arm in the grocery scene; IK_START in expert.py is set up for the left arm only"
+  via_position:
+    value: [0.59, 0.16, 0.93]   # m; hand pose behind the shelf edge, yaw 0
+    owner: AG03
+    basis: >-
+      chosen by hand, 160 mm back from the nominal grasp point at grasp height. Without it the fingers hit the shelf edge or the
+      tote: a control without the via pose succeeded on 9 of 100 train scenarios, the rest collided (8 Dec)
+  grasp_above_centre_m:
+    value: 0.035
+    owner: AG03
+    basis: "measured 8 Dec: pick.py's 0.025 passes the tote by only 2 mm; 0.045 is out of reach"
+  approach_distance_m:
+    value: 0.08
+    owner: AG03
+    basis: "as in ub pick.py (#87)"
+  raise_m:
+    value: 0.05
+    owner: AG03
+    basis: "the task needs 0.03 (task.yaml); the arm lifts, since the action has no lift column; 0.05 leaves 2 cm of margin"
+  open_rad:
+    value: 0.6
+    owner: AG03
+    basis: "finger joint opening as in ub pick.py (#87); inside the URDF's open limit of 0.7854. The hand's sign comes from the joint layout"
+  closed_rad:
+    value: 0.0
+    owner: AG03
+    basis: "closed is 0 in the URDF (conventions.yaml, gripper)"
+  phase_s:
+    value: {via: 3.0, pregrasp: 1.5, approach: 1.5, close: 1.0, raise: 2.7}   # then hold until the episode ends
+    owner: AG03
+    basis: >-
+      chosen by hand; checked 8 Dec: the plan ends by 10.0 s of the task's 20 s limit, and the expert table gives 1,550/1,550 on
+      train and val with no clipped action
+  joint_margin_rad:
+    value: 0.001
+    owner: AG03
+    basis: "stays this far inside every joint limit so that no action is clipped (8 Dec: none clipped on 1,550 scenarios)"
+  joint_limits_deg:
+    value: {openarm_left_joint2: [-187, 7], openarm_left_joint6: [-42, 42]}
+    owner: AG03
+    basis: >-
+      PLACEHOLDER, not measured: joints 2 and 6 stay 3 degrees off their mechanical stops (-190..10 and -45..45); without this the
+      expert goes to +9.9 and -43.2. 3 degrees is the 0.05 rad (2.9 degrees) that ub issue #17 asks of planned poses, rounded up;
+      the issue gives no reason for 0.05. The stops are design values (Enactic's drawing). To replace it, measure on the real arm:
+      zeroing error + overshoot or sag + some reserve. Not a safety limit: it binds only this expert, not a trained policy
+  ik_tolerance:
+    value: {position_m: 0.001, rotation_rad: 0.01}
+    owner: AG03
+    basis: >-
+      chosen by hand; checked 8 Dec: the expert table gives 1,550/1,550 with it. Near the edge of reach a grasp height of 30 mm
+      missed it by 1 mm, so re-check after any change of limits or via pose
 stand_in: >-
   Tuned on the single-hull fingers of the pinned scene. Re-check when the finger collision variant is chosen (ub #111).
   The 3 degree margin on joints 2 and 6 is a placeholder until it is measured on the real arm.

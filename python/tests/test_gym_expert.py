@@ -10,9 +10,13 @@ import pytest
 
 from oa_embodied_ai.gym.expert import PHASES, ScriptedExpert, load_expert_config
 from oa_embodied_ai.gym.interfaces import Observation
-from oa_embodied_ai.gym.spec import load_joint_layout
+from oa_embodied_ai.gym.spec import RobotModelMissing, load_joint_layout
+from _robot import robot_missing
 
-LAYOUT = load_joint_layout()
+try:
+    LAYOUT = load_joint_layout()
+except RobotModelMissing as missing:
+    robot_missing(str(missing), module=True)
 
 
 class RecordingIk:
@@ -45,7 +49,7 @@ def test_plan_goes_through_every_phase_and_then_holds():
 
 def test_gripper_is_open_until_the_hand_is_at_the_product():
     expert = ScriptedExpert(LAYOUT, RecordingIk())
-    grip = play(expert, 291)[:, LAYOUT.names.index("left_gripper")]
+    grip = play(expert, 291)[:, LAYOUT.names.index("openarm_left_finger_joint1")]
     close = expert.phases.index("close")
     assert np.all(grip[:close] == expert.config.open_rad) and np.all(grip[close:] == 0.0)
 
@@ -63,9 +67,9 @@ def test_hand_approaches_square_to_the_product_and_raises_straight_up():
 
 
 def test_actions_stay_inside_tighter_limits_and_the_other_arm_holds():
-    config = replace(load_expert_config(), joint_limits_deg={"left_joint_6": [-20, 40]})
+    config = replace(load_expert_config(), joint_limits_deg={"openarm_left_joint6": [-20, 40]})
     actions = play(ScriptedExpert(LAYOUT, RecordingIk(), config), 291)
-    assert actions[:, LAYOUT.names.index("left_joint_6")].min() >= math.radians(-20)
+    assert actions[:, LAYOUT.names.index("openarm_left_joint6")].min() >= math.radians(-20)
     assert np.all(actions >= LAYOUT.lower) and np.all(actions <= LAYOUT.upper)
     assert np.all(actions[:, 8:] == 0.0)
 
@@ -85,9 +89,18 @@ def test_bad_config_is_refused():
     with pytest.raises(ValueError, match="phase_s"):
         replace(config, phase_s={"via": 1.0})
     with pytest.raises(ValueError, match="unknown joint"):
-        ScriptedExpert(LAYOUT, RecordingIk(), replace(config, joint_limits_deg={"left_joint_9": [0, 1]}))
+        ScriptedExpert(LAYOUT, RecordingIk(), replace(config, joint_limits_deg={"openarm_left_joint9": [0, 1]}))
 
 
 def test_expert_does_not_import_mujoco():
     code = "import sys, oa_embodied_ai.gym.expert; sys.exit('mujoco' in sys.modules)"
     assert subprocess.run([sys.executable, "-c", code]).returncode == 0
+
+
+def test_the_expert_finds_its_arm_and_gripper_by_the_robots_names():
+    from oa_embodied_ai.gym.spec import gripper_joints
+    grippers = gripper_joints()   # from the controller file at the pin
+    assert grippers == {"left": "openarm_left_finger_joint1", "right": "openarm_right_finger_joint1"}
+    expert = ScriptedExpert(LAYOUT, RecordingIk())
+    assert [LAYOUT.names[k] for k in expert._arm] == [f"openarm_left_joint{k}" for k in range(1, 8)]
+    assert LAYOUT.names[expert._grip] == grippers["left"]
