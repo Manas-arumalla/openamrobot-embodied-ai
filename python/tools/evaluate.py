@@ -1,7 +1,7 @@
 """Closed-loop evaluation of a policy on stored scenarios (RC2-AG07). Needs MuJoCo. Writes report.json and episodes.csv.
 
-    PYTHONPATH=. python tools/evaluate.py --policy expert --split val --out ../outputs/eval_expert_val
-    PYTHONPATH=. python tools/evaluate.py --policy expert --split test --final --out ../outputs/eval_expert_test
+    PYTHONPATH=. python tools/evaluate.py --task grocery-pick-lift --policy expert --split val --out ../outputs/eval_expert_val
+    PYTHONPATH=. python tools/evaluate.py --task grocery-pick-lift --policy expert --split test --final --out ../outputs/eval_expert_test
 
 Build and debug on val. The test set is run once per policy, at the end: it needs --final, runs all of it, and won't overwrite a
 report. The expert and holding still use no images, so rendering is turned off for them here; the evaluator itself renders.
@@ -18,14 +18,18 @@ from oa_embodied_ai.evaluation.closed_loop import evaluate
 from oa_embodied_ai.gym.backends.mujoco_ik import MujocoIk
 from oa_embodied_ai.gym.expert import ScriptedExpert, load_expert_config
 from oa_embodied_ai.gym.gate import load_gate
+from oa_embodied_ai.gym.manifest import load_scene
 from oa_embodied_ai.gym.scenarios import load_scenarios, scenario_path
+from oa_embodied_ai.gym.spec import PICK_LIFT
+from oa_embodied_ai.gym.task import load_task
 from tools.expert_table import HoldStill, open_backend   # open_backend turns rendering off
 
-def policy_for(name, backend):
+
+def policy_for(name, backend, task):
     """(make_policy, settings, stand-ins) for a policy name."""
     if name == "expert":
         config, ik = load_expert_config(), MujocoIk(backend)
-        return (lambda: ScriptedExpert(backend.layout, ik, config), asdict(config),
+        return (lambda: ScriptedExpert(backend.layout, ik, config, object_body=task.object_body), asdict(config),
                 [f"expert: {config.stand_in}"] if config.stand_in else [])
     if name == "hold":
         return lambda: HoldStill(backend.layout), {"action": "the first measured state, clipped to the limits"}, []
@@ -34,6 +38,7 @@ def policy_for(name, backend):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--task", default=PICK_LIFT, help=f"the task, by its folder name under gym/config/tasks (default {PICK_LIFT})")
     parser.add_argument("--policy", choices=("expert", "hold"), required=True)
     parser.add_argument("--split", choices=("val", "test"), required=True)
     parser.add_argument("--out", type=pathlib.Path, required=True, help="folder for report.json and episodes.csv")
@@ -50,10 +55,10 @@ def main(argv=None):
     if args.count is not None and args.count < 1:
         parser.error("--count must be at least 1")
 
+    task, gate = load_task(args.task), load_gate(args.task)
+    scenario_set = load_scenarios(scenario_path(task.name, args.split), scene=load_scene(task.scene))   # refuses a set from another scene
     backend = open_backend()   # rendering off: neither policy here uses images. A policy that does needs TempMujocoBackend()
-    task = backend.task
-    scenario_set = load_scenarios(scenario_path(task.name, args.split))
-    make_policy, settings, stand_ins = policy_for(args.policy, backend)
+    make_policy, settings, stand_ins = policy_for(args.policy, backend, task)
     scenarios = scenario_set.scenarios[:args.count]
     started = time.monotonic()
 
@@ -61,7 +66,7 @@ def main(argv=None):
         result = "invalid" if row.outcome is None else ("success" if row.outcome.success else row.outcome.failure)
         print(f"{row.scenario}: {result}  ({time.monotonic() - started:.0f} s)", file=sys.stderr, flush=True)
 
-    report = evaluate(backend, make_policy, scenario_set, task, backend.layout, load_gate(), args.policy, policy_settings=settings,
+    report = evaluate(backend, make_policy, scenario_set, task, backend.layout, gate, args.policy, policy_settings=settings,
                       extra_stand_ins=stand_ins, scenarios=scenarios, on_episode=progress)
     report.manifest["images_rendered"] = False
     backend.close()

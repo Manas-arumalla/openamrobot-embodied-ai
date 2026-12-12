@@ -1,6 +1,8 @@
-"""AG07 closed-loop evaluator and the Wilson interval of its verdict. No simulator: FakeBackend."""
+"""AG07 closed-loop evaluator and the Wilson interval of its verdict. No simulator: FakeBackend. The evaluator tests read the pinned
+robot (FakeBackend's layout, the task) and skip without it; the Wilson tests don't."""
 
 import csv
+import functools
 import json
 import pathlib
 from dataclasses import replace
@@ -16,7 +18,9 @@ from oa_embodied_ai.gym.fake import FakeBackend
 from oa_embodied_ai.gym.gate import load_gate
 from oa_embodied_ai.gym.interfaces import SimulationError
 from oa_embodied_ai.gym.scenarios import load_scenarios, scenario_path
+from oa_embodied_ai.gym.spec import PICK_LIFT, RobotModelMissing
 from oa_embodied_ai.gym.task import MISSED_GRASP, PROHIBITED_COLLISION, load_task
+from _robot import robot_missing
 
 
 def test_wilson_interval_known_values():
@@ -40,9 +44,20 @@ def test_wilson_interval_rejects_bad_input():
 
 # --- the evaluator, on FakeBackend ---
 
-TASK = replace(load_task(), max_episode_s=4.0)   # the fake succeeds in about 2 s
-TEST_SET = load_scenarios(scenario_path(TASK.name, s.TEST))
-VAL_SET = load_scenarios(scenario_path(TASK.name, s.VAL))
+
+@functools.lru_cache(maxsize=None)
+def _setup():
+    task = replace(load_task(PICK_LIFT), max_episode_s=4.0)   # the fake succeeds in about 2 s
+    return task, load_scenarios(scenario_path(task.name, s.TEST)), load_scenarios(scenario_path(task.name, s.VAL))
+
+
+@pytest.fixture
+def sets():
+    """(task, test set, val set); skips when the pinned robot is missing (tests/_robot.py)."""
+    try:
+        return _setup()
+    except RobotModelMissing as missing:
+        robot_missing(str(missing))
 
 
 class Scripted:
@@ -58,13 +73,13 @@ class Scripted:
     def act(self, observation):
         self.t += 1
         target = np.asarray(observation.state).copy()
-        target[self.index["right_joint_4"]] = 1.5
+        target[self.index["openarm_right_joint4"]] = 1.5
         if self.t > 20 and not self.skip_close:
-            target[self.index["right_gripper"]] = 0.0
+            target[self.index["openarm_right_finger_joint1"]] = 0.0
         if self.t > 40:
-            target[self.index["right_joint_2"]] = 1.5
+            target[self.index["openarm_right_joint2"]] = 1.5
         if self.hit_shelf:
-            target[self.index["left_joint_1"]] = -1.5
+            target[self.index["openarm_left_joint1"]] = -1.5
         return target
 
 
@@ -81,29 +96,57 @@ class BreaksOn(FakeBackend):
         return super().step(action)
 
 
-def run(backend, make_policy, scenario_set=TEST_SET, **kwargs):
-    return evaluate(backend, make_policy, scenario_set, TASK, backend.layout, load_gate(), "scripted", **kwargs)
+class Anonymous(FakeBackend):
+    """A backend whose describe() does not say which robot and scene it ran."""
+
+    def describe(self):
+        info = dict(super().describe())
+        for key in ("expansion_sha256", "model_sha256", "upperbody_sw"):
+            info.pop(key)
+        return info
 
 
-def test_full_test_set_passes_with_its_interval():
-    backend = FakeBackend(task=TASK)
+class DescribesOnlyAfterReset(FakeBackend):
+    """A backend whose describe() is only meaningful at a state, as camera poses in a simulator are."""
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.was_reset = False
+
+    def reset(self, scenario):
+        self.was_reset = True
+        return super().reset(scenario)
+
+    def describe(self):
+        assert self.was_reset, "describe() read before any reset"
+        return super().describe()
+
+
+def run(backend, make_policy, task, scenario_set, **kwargs):
+    return evaluate(backend, make_policy, scenario_set, task, backend.layout, load_gate(task.name), "scripted", **kwargs)
+
+
+def test_full_test_set_passes_with_its_interval(sets):
+    task, test_set, _ = sets
+    backend = FakeBackend(task=task)
     calls = []
-    report = run(backend, lambda: calls.append(1) or Scripted(backend.layout))
+    report = run(backend, lambda: calls.append(1) or Scripted(backend.layout), task, test_set)
     assert len(calls) == 100   # a fresh policy per episode
     assert report.verdict.result == g.PASS and report.verdict.reasons == []
     summary = report.summary()
     assert (summary["successes"], summary["judged"], summary["success_rate"]) == (100, 100, 1.0)
     assert summary["success_interval_95"] == pytest.approx(list(wilson_interval(100, 100)))
     assert summary["distribution"] == "in-distribution held-out"
-    assert [e.scenario for e in report.episodes] == [x.id for x in TEST_SET.scenarios]   # file order
+    assert [e.scenario for e in report.episodes] == [x.id for x in test_set.scenarios]   # file order
 
 
-def test_counts_failure_categories_and_where_they_happened():
-    backend = FakeBackend(task=TASK)
+def test_counts_failure_categories_and_where_they_happened(sets):
+    task, test_set, _ = sets
+    backend = FakeBackend(task=task)
     policies = iter([Scripted(backend.layout), Scripted(backend.layout, skip_close=True), Scripted(backend.layout, hit_shelf=True),
                      Scripted(backend.layout), Scripted(backend.layout, skip_close=True)])
-    chosen = TEST_SET.scenarios[:5]
-    report = run(backend, policies.__next__, scenarios=chosen)
+    chosen = test_set.scenarios[:5]
+    report = run(backend, policies.__next__, task, test_set, scenarios=chosen)
     summary = report.summary()
     assert (summary["successes"], summary["episodes"]) == (2, 5) and summary["success_rate"] == pytest.approx(0.4)
     assert summary["failures"] == {MISSED_GRASP: 2, PROHIBITED_COLLISION: 1}
@@ -114,10 +157,11 @@ def test_counts_failure_categories_and_where_they_happened():
     assert report.verdict.result == g.INCOMPLETE and "5 episodes < 100 required" in report.verdict.reasons
 
 
-def test_a_simulation_error_is_invalid_not_a_failure():
-    broken = TEST_SET.scenarios[3].id
-    backend = BreaksOn(broken, task=TASK)
-    report = run(backend, lambda: Scripted(backend.layout))
+def test_a_simulation_error_is_invalid_not_a_failure(sets):
+    task, test_set, _ = sets
+    broken = test_set.scenarios[3].id
+    backend = BreaksOn(broken, task=task)
+    report = run(backend, lambda: Scripted(backend.layout), task, test_set)
     summary = report.summary()
     assert summary["invalid"] == {broken: f"scenario {broken}: diverged"}
     assert (summary["episodes"], summary["judged"], summary["successes"]) == (100, 99, 99)
@@ -127,40 +171,86 @@ def test_a_simulation_error_is_invalid_not_a_failure():
     assert any("invalid" in r for r in report.verdict.reasons)
 
 
-def test_val_is_never_a_pass():
-    backend = FakeBackend(task=TASK)
-    report = run(backend, lambda: Scripted(backend.layout), scenario_set=VAL_SET)
-    assert report.summary()["successes"] == len(VAL_SET.scenarios)
+def test_val_is_never_a_pass(sets):
+    task, _, val_set = sets
+    backend = FakeBackend(task=task)
+    report = run(backend, lambda: Scripted(backend.layout), task, val_set)
+    assert report.summary()["successes"] == len(val_set.scenarios)
     assert report.verdict.result == g.INCOMPLETE and any("not a test set" in r for r in report.verdict.reasons)
     assert report.distribution.startswith("in-distribution validation")
 
 
-def test_a_full_test_set_can_fail():
-    backend = FakeBackend(task=TASK)
-    report = run(backend, lambda: Scripted(backend.layout, skip_close=True))
+def test_a_full_test_set_can_fail(sets):
+    task, test_set, _ = sets
+    backend = FakeBackend(task=task)
+    report = run(backend, lambda: Scripted(backend.layout, skip_close=True), task, test_set)
     assert report.verdict.result == g.FAIL and report.summary()["failures"] == {MISSED_GRASP: 100}
 
 
-def test_scenarios_must_come_from_the_set():
-    backend = FakeBackend(task=TASK)
+def test_no_pass_without_knowing_which_robot_and_scene_ran(sets):
+    task, test_set, _ = sets
+    backend = Anonymous(task=task)
+    report = run(backend, lambda: Scripted(backend.layout), task, test_set)
+    assert report.summary()["successes"] == 100   # every episode succeeded, yet the result can't count
+    assert report.verdict.result == g.INCOMPLETE
+    assert report.verdict.reasons == ["backend facts lack expansion_sha256, model_sha256, upperbody_sw.commit"]
+
+
+def test_scenarios_must_come_from_the_set(sets):
+    task, test_set, val_set = sets
+    backend = FakeBackend(task=task)
     with pytest.raises(KeyError):
-        run(backend, lambda: Scripted(backend.layout), scenarios=VAL_SET.scenarios[:1])
+        run(backend, lambda: Scripted(backend.layout), task, test_set, scenarios=val_set.scenarios[:1])
 
 
-def test_writes_report_episodes_and_manifest(tmp_path):
-    broken = TEST_SET.scenarios[0].id
-    backend = BreaksOn(broken, task=TASK)
-    chosen = TEST_SET.scenarios[:3]
-    report = run(backend, lambda: Scripted(backend.layout), scenarios=chosen,
+def test_refuses_a_set_of_another_task_or_scene_before_running(sets):
+    task, test_set, _ = sets
+    backend = FakeBackend(task=task)
+    calls = []
+    policy = lambda: calls.append(1) or Scripted(backend.layout)
+    with pytest.raises(ValueError, match="is for task"):
+        run(backend, policy, task, replace(test_set, task="another-task"))
+    elsewhere = {"name": "another-scene", "robot": "bp000", "model_sha256": "0" * 64}
+    with pytest.raises(ValueError, match="were made in scene"):
+        run(backend, policy, task, replace(test_set, scene=elsewhere))
+    assert calls == []
+
+
+def test_refuses_a_policy_trained_at_another_rate(sets):
+    task, test_set, _ = sets
+    backend = FakeBackend(task=task)
+    rate = backend.layout.rate_hz
+    with pytest.raises(ValueError, match="trained at"):
+        run(backend, lambda: Scripted(backend.layout), task, test_set, scenarios=test_set.scenarios[:1], policy_rate_hz=rate / 2)
+    report = run(backend, lambda: Scripted(backend.layout), task, test_set, scenarios=test_set.scenarios[:1], policy_rate_hz=rate)
+    assert report.manifest["policy"]["rate_hz"] == rate
+
+
+def test_backend_facts_are_read_at_the_start_state(sets):
+    task, test_set, _ = sets
+    backend = DescribesOnlyAfterReset(task=task)
+    report = run(backend, lambda: Scripted(backend.layout), task, test_set, scenarios=test_set.scenarios[:1])
+    assert report.summary()["successes"] == 1
+
+
+def test_writes_report_episodes_and_manifest(sets, tmp_path):
+    task, test_set, _ = sets
+    broken = test_set.scenarios[0].id
+    backend = BreaksOn(broken, task=task)
+    chosen = test_set.scenarios[:3]
+    report = run(backend, lambda: Scripted(backend.layout), task, test_set, scenarios=chosen,
                  policy_settings={"checkpoint": "none", "temporal_ensembling": False}, extra_stand_ins=["policy: a test"])
     report.write(tmp_path / "out")
     data = json.loads((tmp_path / "out" / "report.json").read_text())
-    assert data["verdict"] == g.INCOMPLETE and data["label"] == "scripted" and data["scenario_set"] == TEST_SET.name
+    assert data["verdict"] == g.INCOMPLETE and data["label"] == "scripted" and data["scenario_set"] == test_set.name
     assert data["invalid"] == {broken: f"scenario {broken}: diverged"}
     manifest = data["manifest"]
-    assert manifest["policy"] == {"label": "scripted", "settings": {"checkpoint": "none", "temporal_ensembling": False}}
-    assert manifest["scenarios"][0]["sha256"] == TEST_SET.sha256 and manifest["scenarios_run"] == 3
+    assert manifest["policy"] == {"label": "scripted", "settings": {"checkpoint": "none", "temporal_ensembling": False},
+                                  "rate_hz": None}
+    assert manifest["scenarios"][0]["sha256"] == test_set.sha256 and manifest["scenarios_run"] == 3
     assert "policy: a test" in manifest["stand_ins"] and manifest["gate"]["heldout_episodes"] == 100
+    assert manifest["task"]["name"] == task.name and manifest["task"]["scene"] == task.scene
+    assert manifest["backend_info"]["model_sha256"] == backend.describe()["model_sha256"]
     with open(tmp_path / "out" / "episodes.csv") as file:
         rows = list(csv.DictReader(file))
     assert [r["scenario"] for r in rows] == [x.id for x in chosen]

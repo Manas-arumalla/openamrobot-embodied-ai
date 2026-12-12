@@ -24,7 +24,8 @@ from oa_embodied_ai.gym.splits import TEST, VAL
 from oa_embodied_ai.gym.task import EpisodeOutcome, TaskSpec, evaluate_episode
 
 REPORT_VERSION = 1
-# The scenarios of every split come from the same sampler (config/task.yaml), so a test result says nothing about other layouts.
+# The scenarios of every split come from the same sampler (the task's start region in task.yaml), so a test result says nothing
+# about other layouts.
 DISTRIBUTION = {TEST: "in-distribution held-out", VAL: "in-distribution validation (used during development)"}
 EPISODE_FIELDS = ("scenario", "seed", "valid", "success", "failure", "collisions", "limit_violations", "steps_to_success", "duration_s",
                   "clipped_actions", "invalid")
@@ -102,7 +103,7 @@ class Report:
 def evaluate(backend: Backend, make_policy: Callable[[], Policy], scenario_set: ScenarioSet, task: TaskSpec, layout: JointLayout,
              gate: Gate, label: str, policy_settings: Optional[Mapping[str, Any]] = None,
              extra_stand_ins: Sequence[str] = (), scenarios: Optional[Sequence] = None,
-             on_episode: Optional[Callable[[EpisodeRow], None]] = None) -> Report:
+             on_episode: Optional[Callable[[EpisodeRow], None]] = None, policy_rate_hz: Optional[float] = None) -> Report:
     """Run one episode per scenario, in file order, and judge them against `gate`.
 
     `make_policy` is called once per episode, so no state can carry over; if loading is costly it may return the same object, whose
@@ -110,14 +111,28 @@ def evaluate(backend: Backend, make_policy: Callable[[], Policy], scenario_set: 
     config) and `extra_stand_ins` go into the manifest. `scenarios` runs only some of the set (a quick check): the verdict is then
     INCOMPLETE. A SimulationError makes that episode invalid: it is reported with its message, never counted as a success or a failure,
     and the verdict stays INCOMPLETE.
+
+    Refused before any episode runs (ValueError): a scenario set of another task or made in another scene than `task.scene`, and a
+    `policy_rate_hz` (the rate the policy was trained at, e.g. `fps` in a LeRobot dataset's `info.json`) other than `layout.rate_hz`:
+    the policy would act at a rate it never saw.
+    The backend's describe() goes into the manifest and to `judge`, which gives INCOMPLETE if it doesn't say which robot and scene ran.
     """
+    if scenario_set.task != task.name:
+        raise ValueError(f"scenario set {scenario_set.name} is for task {scenario_set.task!r}, not {task.name!r}")
+    if policy_rate_hz is not None and float(policy_rate_hz) != float(layout.rate_hz):
+        raise ValueError(f"the policy was trained at {policy_rate_hz} Hz, the backend steps at {layout.rate_hz} Hz")
     chosen = list(scenario_set.scenarios if scenarios is None else scenarios)
     for scenario in chosen:
         scenario_set.by_id(scenario.id)   # KeyError if it is not from the set
-    # Read before the run, so an edit to the checkout during a long run can't end up in the manifest.
-    manifest = build_manifest(load_scene(), layout, backend.cameras, task, gate, backend=type(backend).__name__,
-                              scenario_sets=[scenario_set], backend_info=backend.describe(), extra_stand_ins=list(extra_stand_ins))
-    manifest.update(policy={"label": label, "settings": dict(policy_settings or {})}, policy_seed=0,
+    # Read before the run, so an edit to the checkout during a long run can't end up in the manifest. build_manifest refuses a set
+    # made in another scene. describe() gives camera poses at the current state, so the backend is first reset to the start state
+    # (the first scenario; each episode resets again); before any reset there is no state to read.
+    if chosen:
+        backend.reset(chosen[0])
+    backend_info = backend.describe()
+    manifest = build_manifest(load_scene(task.scene), layout, backend.cameras, task, gate, backend=type(backend).__name__,
+                              scenario_sets=[scenario_set], backend_info=backend_info, extra_stand_ins=list(extra_stand_ins))
+    manifest.update(policy={"label": label, "settings": dict(policy_settings or {}), "rate_hz": policy_rate_hz}, policy_seed=0,
                     scenarios_run=len(chosen))
     rows = []
     for scenario in chosen:
@@ -130,7 +145,7 @@ def evaluate(backend: Backend, make_policy: Callable[[], Policy], scenario_set: 
         rows.append(row)
         if on_episode is not None:
             on_episode(row)
-    verdict = judge([r.outcome for r in rows if r.outcome is not None], gate, scenario_set)
+    verdict = judge([r.outcome for r in rows if r.outcome is not None], gate, scenario_set, backend_info=backend_info)
     if any(r.outcome is None for r in rows):
         verdict.reasons.append(f"{sum(r.outcome is None for r in rows)} invalid episodes (simulation error), not judged")
     return Report(label, scenario_set.name, DISTRIBUTION.get(scenario_set.split, scenario_set.split), verdict, rows, manifest)
