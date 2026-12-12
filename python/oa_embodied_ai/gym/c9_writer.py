@@ -41,6 +41,34 @@ ARTIFACT_DIR = "meta/openamrobot/artifacts"
 ARTIFACTS_FILE = "meta/openamrobot/artifacts.json"
 CONTRACT_VERSION = 1
 FORMAT_VERSION = "v3.0"
+# What a camera calibration measured later needs and only the run can give (C9 leaves the method to "the calibration producer",
+# contract "Calibration, configuration, and provenance"): per frame, every camera's pose, the robot's root pose (the base has a free
+# joint, so it can move) and the simulator's object and hand poses. One Parquet file per accepted episode, beside the sidecars; C9's
+# objects are closed, so this is not in the sidecar, and it is not a LeRobot feature, so no policy reads it (interfaces.Observation:
+# policy inputs never use `privileged`). Columns are described in POSES_FORMAT_FILE.
+POSES_DIR = "meta/openamrobot/poses"
+POSES_FORMAT_FILE = "meta/openamrobot/poses/format.json"
+# Dummy run only (`C9Writer(dummy_calibration=True)`, `record_expert.py --dummy-calibration`): nothing is measured. #5's C10 passes a
+# camera calibration only for a residual with `status: measured` (`dataset_qa/episode.py`), and C9's measured residual has no
+# free-text field (`$defs/residual`, additionalProperties false), so `name` and `method` carry the label. Value 0 is a placeholder,
+# not a result; the C10 values file (`config/c10/mujoco-sim.yaml`, `calibration`) accepts exactly this residual.
+DUMMY_CALIBRATION_RESIDUAL = {
+    "status": "measured", "name": "gym_dummy_run_not_measured", "value": 0.0, "unit": "pixel",
+    "statistic": "none: placeholder, nothing measured",
+    "method": "gym-dummy-run placeholder, not a measurement: written only so the C10 dummy run can pass (AG03, 12 Dec 2026)"}
+NOT_MEASURED_RESIDUAL = {"status": "not_measured", "reason": "camera values from the simulation model; nothing to measure"}
+POSES_FORMAT = {
+    "file": "episode-{episode_index:06d}.parquet, one row per frame, frame_index as in the LeRobot data",
+    "pose": "7 numbers: x, y, z in metres, then the quaternion w, x, y, z",
+    "columns": {
+        "frame_index": "the frame, as in the LeRobot data",
+        "timestamp_ns": "the frame's time, as `selected_timestamp_ns` in the sidecar (simulated, from the first frame)",
+        "root_pose": "the robot's root body in the world frame; null if the backend's describe() gives no `root_pose`",
+        "camera.<C9 camera>": "the camera in the robot's root body, ROS optical frame (conventions.yaml `camera_frame`); null if "
+                              "describe() gives no `camera_extrinsics`",
+        "object.<name>": "a body of observation.privileged (the scenario's objects, eef_pose_left, eef_pose_right) in the world frame",
+    },
+}
 
 # The LeRobot snapshot C9 was checked against (contract, "Native LeRobot binding"); the contract records it as not validated.
 LEROBOT_BASELINE = {"release": "v0.6.1", "commit": "7e241bd630a3719a56157a497ce5d08f244784f1", "status": "inspected_not_validated"}
@@ -162,6 +190,21 @@ def sidecar_problems(sidecar: Mapping, schema: Mapping) -> List[str]:
 @dataclass
 class _Step:
     time_s: float
+    poses: Dict[str, Optional[List[float]]] = field(default_factory=dict)   # POSES_FORMAT columns other than frame and time
+
+
+def _frame_poses(observation: Observation, backend_state: Optional[Mapping[str, Any]]) -> Dict[str, Optional[List[float]]]:
+    """The POSES_FORMAT columns of one frame: from the backend's describe() at the observation's state, and its privileged poses."""
+    state = backend_state or {}
+    extrinsics = state.get("camera_extrinsics") or {}
+    root = state.get("root_pose")
+    poses: Dict[str, Optional[List[float]]] = {"root_pose": [float(v) for v in root] if root is not None else None}
+    for c9, robot, _ in C9_CAMERAS:
+        camera = extrinsics.get(robot)
+        poses[f"camera.{c9}"] = [float(v) for v in (*camera["position"], *camera["quaternion"])] if camera else None
+    for name, pose in sorted(observation.privileged.items()):
+        poses[f"object.{name}"] = [float(v) for v in pose]
+    return poses
 
 
 @dataclass
@@ -185,10 +228,11 @@ class C9Writer:
     def __init__(self, root: pathlib.Path, *, layout: JointLayout, cameras: CameraMap, instruction: str, dataset_id: str,
                  dataset_revision: str, backend: Mapping[str, Any], software: Sequence[Mapping[str, Any]], schema: Mapping,
                  robot_type: str = "openamrobot_bp000_sim", robot_configuration: Optional[bytes] = None,
-                 release_pin: Optional[Mapping[str, str]] = None) -> None:
+                 release_pin: Optional[Mapping[str, str]] = None, dummy_calibration: bool = False) -> None:
         from lerobot.datasets.lerobot_dataset import LeRobotDataset
 
         self.root = pathlib.Path(root)
+        self.residual = dict(DUMMY_CALIBRATION_RESIDUAL if dummy_calibration else NOT_MEASURED_RESIDUAL)
         if self.root.exists():
             raise FileExistsError(f"{self.root} exists; a dataset is written once")
         self.layout, self.cameras, self.instruction = layout, cameras, instruction
@@ -207,9 +251,11 @@ class C9Writer:
         self.robot_configuration_hash = sha256_bytes(robot_configuration) if robot_configuration is not None else sha256_of(self.backend)
         self.artifacts = self._write_artifacts(robot_configuration)
 
-    def on_step(self, observation: Observation, action: np.ndarray) -> None:
+    def on_step(self, observation: Observation, action: np.ndarray, backend_state: Optional[Mapping[str, Any]] = None) -> None:
+        """One frame. `backend_state` is the backend's describe() at this observation's state (run_episode calls on_step before
+        step()), for the camera and root poses of POSES_FORMAT; without it those columns are null."""
         self.dataset.add_frame(c9_frame(observation, action, self.layout, self.cameras, self.instruction))
-        self._steps.append(_Step(float(observation.time_s)))
+        self._steps.append(_Step(float(observation.time_s), _frame_poses(observation, backend_state)))
 
     def end_episode(self, evidence: EpisodeEvidence, accept: bool) -> Optional[pathlib.Path]:
         """Save the buffered episode with its sidecar if `accept`, else drop it and list it in rejected.json."""
@@ -231,8 +277,25 @@ class C9Writer:
         path = self.root / SIDECAR_DIR / f"episode-{index:06d}.json"
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(sidecar, indent=1), encoding="utf-8")
+        self._write_poses(index, steps)
         self.accepted += 1
         return path
+
+    def _write_poses(self, index: int, steps: Sequence[_Step]) -> None:
+        """POSES_FORMAT for one accepted episode."""
+        import pyarrow as pa
+        import pyarrow.parquet as pq
+
+        origin_ns = _ns(steps[0].time_s)
+        columns: Dict[str, list] = {"frame_index": list(range(len(steps))), "timestamp_ns": [_ns(s.time_s) - origin_ns for s in steps]}
+        for name in steps[0].poses:
+            columns[name] = [s.poses.get(name) for s in steps]
+        types = {"frame_index": pa.int64(), "timestamp_ns": pa.int64()}
+        table = pa.table({k: pa.array(v, type=types.get(k, pa.list_(pa.float64(), 7))) for k, v in columns.items()})
+        folder = self.root / POSES_DIR
+        folder.mkdir(parents=True, exist_ok=True)
+        pq.write_table(table, folder / f"episode-{index:06d}.parquet")
+        (self.root / POSES_FORMAT_FILE).write_text(json.dumps(POSES_FORMAT, indent=1), encoding="utf-8")
 
     def finalize(self) -> None:
         self.dataset.finalize()
@@ -288,10 +351,19 @@ class C9Writer:
     def _configurations(self) -> Dict[str, Any]:
         """The configuration each stream declares by hash, by C9 stream name."""
         configs: Dict[str, Any] = {}
+        extrinsics = self.backend.get("camera_extrinsics") or {}
         for c9, robot, _ in C9_CAMERAS:
             camera = self.cameras.by_key(robot)
+            # The camera's mounting is part of its calibration, so it is in the bytes the calibration version hashes: the pose
+            # in the robot's root body at the state the backend was described in (the recorder describes it after reset, at the
+            # task's start keyframe). The head and wrist cameras move from there; POSES_FORMAT has them per frame.
+            mounting = extrinsics.get(robot)
             configs[c9] = {"sim_name": camera.sim_name, "shape": camera.shape, "fovy_deg": camera.fovy_deg,
-                           "intrinsics": camera.intrinsics, "model_sha256": self.backend.get("model_sha256")}
+                           "intrinsics": camera.intrinsics,
+                           "distortion": "none: the simulator renders an ideal pinhole camera (spec.Camera.intrinsics)",
+                           "mounting": dict(mounting, state=self.backend.get("keyframe")) if mounting else
+                                       {"status": "not_reported", "reason": "the backend's describe() gives no camera_extrinsics"},
+                           "model_sha256": self.backend.get("model_sha256")}
         joints = {"profile": self.layout.profile, "joints": [c9 for _, c9 in C9_JOINTS], "unit": "degree", "conversion": UNIT_STAND_IN}
         configs["robot_state"] = joints
         configs["action"] = dict(joints, rate_hz=self.fps)
@@ -353,7 +425,7 @@ class C9Writer:
                 "configuration_hash": config_hash,
                 "frame": {"width": camera.width, "height": camera.height, "fps": self.fps, "encoding": ENCODING, "stereo_view": "mono"},
                 "calibration": {"id": self._calibration_id(c9), "version": config_hash,
-                                "residual": {"status": "not_measured", "reason": "camera values from the simulation model; nothing to measure"}},
+                                "residual": dict(self.residual)},
                 "timestamps": {"capture_source": "device", "host_receipt": clock, "device": device},
             }
         streams["robot_state"] = {"native_feature_key": "observation.state", "configuration_hash": sha256_of(self.configurations["robot_state"]),

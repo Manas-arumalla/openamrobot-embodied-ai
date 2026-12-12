@@ -128,7 +128,10 @@ class TempMujocoBackend:
                 "expansion_sha256": self._scene["expansion_sha256"], "model_sha256": self._scene_sha256,
                 "upperbody_sw": {"repository": self._scene["repository"], "commit": self._scene["commit"],
                                  "patches": [p["commit"] for p in self._scene.get("patches") or []]},
-                "camera_extrinsics": {c.key: self._extrinsics(c.sim_name) for c in self.cameras.cameras}}
+                "camera_extrinsics": {c.key: self._extrinsics(c.sim_name) for c in self.cameras.cameras},
+                # A free key (interfaces.Backend.describe): the root body the extrinsics are given in, in the world frame, at the
+                # current state, x, y, z, qw, qx, qy, qz like observation.privileged. The base has a free joint, so it can move.
+                "root_pose": [float(v) for v in self._pose(self._root)]}
 
     def close(self) -> None:
         for renderer in self._renderers.values():

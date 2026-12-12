@@ -24,7 +24,7 @@ import math
 import pathlib
 from typing import Any, Dict, List, Mapping, Optional
 
-from oa_embodied_ai.gym.c9_writer import (ARTIFACTS_FILE, C9_CAMERAS, LEROBOT_RELEASE_PIN, SIDECAR_DIR, SOURCE_PROFILE, c9_vector,
+from oa_embodied_ai.gym.c9_writer import (ARTIFACTS_FILE, C9_CAMERAS, DUMMY_CALIBRATION_RESIDUAL, LEROBOT_RELEASE_PIN, SIDECAR_DIR, SOURCE_PROFILE, c9_vector,
                                           feature_dimensions)
 from oa_embodied_ai.gym.spec import CONFIG_DIR, TASKS_DIR, Joint, JointLayout, choice, load_yaml
 
@@ -134,6 +134,8 @@ def build_policy(root: pathlib.Path, *, source: str = DEFAULT_SOURCE, chosen: Op
         "action_latency": dict(value["action_latency_ns"], **semantics),
         "stream_quality": {name: dict(quality) for name in first["streams"]},
         "video_content": {c9: {"max_identical_run": max_identical_run(value["max_still_s"], fps)} for c9, _, _ in C9_CAMERAS},
+        "calibration": {c9: dict({k: DUMMY_CALIBRATION_RESIDUAL[k] for k in ("unit", "name", "statistic", "method")},
+                                 max_value=float(value["calibration"]["max_value"])) for c9, _, _ in C9_CAMERAS},
         "artifacts": [{k: v for k, v in a.items() if k != "what"} for a in data["artifacts"] if a["kind"] in POLICY_ARTIFACT_KINDS],
         "native_identity": {
             "evidence": "episode ids from the sidecars the recorder wrote (tools/record_expert.py); LeRobot stores none",

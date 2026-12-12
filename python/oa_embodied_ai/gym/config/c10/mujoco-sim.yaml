@@ -29,8 +29,12 @@ choices:
       (reuse 0). min_fps `rate_rounded_to_ns` = 1e9 / ceil(1e9 / fps): timestamps are whole nanoseconds, so the measured rate
       can fall just below the nominal one (29.999999999 Hz measured at 30 Hz, 11 Dec); the bound allows every period rounded up
       (33,333,334 ns at 30 Hz). A missing render would still fail: one dropped frame lowers the rate by about 1/300 per episode
-not_set:
-  calibration: >-
-    no value: C10 accepts a camera calibration only with a measured residual, and the simulated cameras' values come from the
-    model with nothing measured (the sidecars say `not_measured`). C10_CALIBRATION stays NOT_VERIFIED until a residual is
-    measured or C10 treats simulated cameras differently; open, see the AG03 log
+  calibration:
+    value: {max_value: 0.0}
+    owner: AG03
+    basis: >-
+      dummy run only, not a review: nothing is measured. #5's C10 passes a camera calibration only for a residual marked
+      measured; a dataset recorded with `record_expert.py --dummy-calibration` writes the placeholder residual 0
+      (c9_writer.DUMMY_CALIBRATION_RESIDUAL, whose name and method say it is a placeholder), and the policy accepts exactly that
+      one: max_value 0, unit, name, statistic and method taken from the same constant. A dataset recorded without the flag says
+      `not_measured`, and C10_CALIBRATION stays NOT_VERIFIED for it

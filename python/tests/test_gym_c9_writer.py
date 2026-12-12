@@ -63,11 +63,17 @@ def test_round_trip_through_lerobot(tmp_path):
                          robot_configuration=b"<mujoco model='test'/>", release_pin=c9.LEROBOT_RELEASE_PIN)
     scenario = sample_scenarios("train", 1)[0]
     states = []
+
+    def described(k):   # what a backend's describe() gives per frame: camera poses in the root body, the root in the world
+        pose = {"position": [0.1 * k, 0.0, 1.0], "quaternion": [1.0, 0.0, 0.0, 0.0]}
+        return {"camera_extrinsics": {c.key: dict(pose, parent_body="base") for c in backend.cameras.cameras},
+                "root_pose": [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0]}
+
     for accept in (True, False):
         observation = backend.reset(scenario)
         for k in range(5):
             action = backend.layout.clip(np.asarray(observation.state) + 0.01 * k)
-            writer.on_step(observation, action)
+            writer.on_step(observation, action, described(k))
             if accept:
                 states.append(c9.c9_vector(observation.state, backend.layout))
             observation = backend.step(action)
@@ -87,6 +93,28 @@ def test_round_trip_through_lerobot(tmp_path):
     assert not (root / c9.SIDECAR_DIR / "episode-000001.json").exists()
     _check_artifacts_identity_and_pin(root, sidecar)
     _check_c10_policy(root, backend.layout, actions=[np.asarray(dataset[i]["action"].numpy()) for i in range(5)])
+    _check_calibration_inputs(root, sidecar)
+
+
+def _check_calibration_inputs(root, sidecar):
+    """What a later calibration needs: per-frame poses for the accepted episode only, and each camera's mounting and distortion
+    in the bytes its calibration version hashes."""
+    import pyarrow.parquet as pq
+
+    table = pq.read_table(root / c9.POSES_DIR / "episode-000000.parquet").to_pydict()
+    assert table["frame_index"] == list(range(5))
+    assert table["timestamp_ns"] == [s["authoritative_timestamp_ns"] for s in sidecar["openamrobot"]["samples"]]
+    assert [p[0] for p in table["camera.head"]] == pytest.approx([0.0, 0.1, 0.2, 0.3, 0.4])
+    assert table["root_pose"][0] == [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0]
+    objects = {k for k in table if k.startswith("object.")}
+    assert {"object.eef_pose_left", "object.eef_pose_right"} < objects and len(objects) == 3   # plus the fake's product
+    assert all(len(v) == 7 for k, column in table.items() if k not in ("frame_index", "timestamp_ns") for v in column)
+    assert not (root / c9.POSES_DIR / "episode-000001.parquet").exists()
+    assert json.loads((root / c9.POSES_FORMAT_FILE).read_text()) == c9.POSES_FORMAT
+    artifacts = {a["stream"]: a for a in json.loads((root / c9.ARTIFACTS_FILE).read_text()) if a["kind"] == "calibration"}
+    config = json.loads((root / artifacts["head"]["path"]).read_text())
+    assert config["distortion"].startswith("none")
+    assert config["mounting"]["status"] == "not_reported"   # the fake backend's describe() has no camera_extrinsics
 
 
 def _check_artifacts_identity_and_pin(root, sidecar):
@@ -129,6 +157,9 @@ def _check_c10_policy(root, layout, actions):
     assert all(v["max_identical_run"] == c10.max_identical_run(1.0, layout.rate_hz) for v in policy["video_content"].values())
     assert {a["kind"] for a in policy["artifacts"]} == set(c10.POLICY_ARTIFACT_KINDS)
     assert policy["source_profile"]["id"] == c9.SOURCE_PROFILE
+    assert set(policy["calibration"]) == {c9_key for c9_key, _, _ in c9.C9_CAMERAS}
+    assert all(a == dict({k: c9.DUMMY_CALIBRATION_RESIDUAL[k] for k in ("unit", "name", "statistic", "method")}, max_value=0.0)
+               for a in policy["calibration"].values())
     bounds = policy["action_bounds"]
     names = [d["name"] for d in c9.feature_dimensions()["action"]]
     for action in actions:
@@ -136,6 +167,23 @@ def _check_c10_policy(root, layout, actions):
     chosen = c10.build_policy(root, chosen={"max_still_s": 2.5}, reason="test: operator pauses", by="test")
     assert chosen["video_content"]["head"]["max_identical_run"] == 76
     assert "max_still_s = 2.5 (by test: test: operator pauses)" in chosen["evidence"] and chosen["id"] != policy["id"]
+
+
+def test_dummy_calibration_residual_is_c9_valid_labelled_and_accepted_by_the_policy_values():
+    """The dummy run's placeholder residual: C9-valid, labelled a placeholder in the only strings C9 allows, and the one residual
+    the C10 values accept (#5 `dataset_qa/episode.py`: equal unit, name, statistic, method; value <= max_value)."""
+    import jsonschema
+
+    from oa_embodied_ai.gym import c10_policy as c10
+
+    schema = _schema()
+    residual = jsonschema.Draft202012Validator({"$defs": schema["$defs"], "$ref": "#/$defs/residual"})
+    assert list(residual.iter_errors(c9.DUMMY_CALIBRATION_RESIDUAL)) == []
+    assert list(residual.iter_errors(c9.NOT_MEASURED_RESIDUAL)) == []
+    dummy = c9.DUMMY_CALIBRATION_RESIDUAL
+    assert "dummy" in dummy["name"] and "not a measurement" in dummy["method"]
+    values = c10.resolve_values(c10.DEFAULT_SOURCE, "grocery-pick-lift")
+    assert values["calibration"]["owner"] == "AG03" and dummy["value"] <= values["calibration"]["value"]["max_value"]
 
 
 def test_c10_values_follow_their_rules():

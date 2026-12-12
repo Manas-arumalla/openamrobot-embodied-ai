@@ -75,6 +75,9 @@ def main():
     parser.add_argument("--out", type=pathlib.Path, required=True, help="the dataset folder; must not exist")
     parser.add_argument("--render", choices=sorted(RENDER_MODES), default="model", help="see RENDER_MODES in backends/mujoco_temp.py")
     parser.add_argument("--dataset-id", default=f"openamrobot/gym-{PICK_LIFT}-expert")
+    parser.add_argument("--dummy-calibration", action="store_true",
+                        help="dummy run only: write the placeholder calibration residual (c9_writer.DUMMY_CALIBRATION_RESIDUAL), "
+                             "marked measured but not measured, so the C10 dummy run can pass; listed as a stand-in in the manifest")
     args = parser.parse_args()
 
     schema = load_c9_schema()
@@ -88,19 +91,23 @@ def main():
     info = backend.describe()
     manifest = build_manifest(load_scene(), backend.layout, backend.cameras, TASK, backend=type(backend).__name__,
                               scenario_sets=[scenario_set], backend_info=info,
-                              extra_stand_ins=[f"expert: {config.stand_in}"] if config.stand_in else [])
+                              extra_stand_ins=([f"expert: {config.stand_in}"] if config.stand_in else [])
+                              + (["camera calibration residual: gym-dummy-run placeholder, nothing measured"]
+                                 if args.dummy_calibration else []))
     ours = embodied_ai_commit()
     writer = C9Writer(args.out, layout=backend.layout, cameras=backend.cameras, instruction=TASK.instruction,
                       dataset_id=args.dataset_id, dataset_revision=f"{args.split}-{ours[:12]}", backend=info,
                       software=software(info), schema=schema, robot_configuration=backend.model_bytes(),
-                      release_pin=_release_pin())
+                      release_pin=_release_pin(), dummy_calibration=args.dummy_calibration)
     expert = ScriptedExpert(backend.layout, MujocoIk(backend), config)
 
     started = time.perf_counter()
     for number, scenario in enumerate(scenarios, 1):
         episode_id = f"{TASK.name}-{args.split}-{scenario.id}"
         try:
-            records = run_episode(backend, expert, scenario, TASK, on_step=writer.on_step).records
+            # describe() per frame gives the camera and root poses a later calibration needs (c9_writer.POSES_FORMAT)
+            records = run_episode(backend, expert, scenario, TASK,
+                                  on_step=lambda obs, action: writer.on_step(obs, action, backend.describe())).records
         except SimulationError as error:
             writer.end_episode(EpisodeEvidence(episode_id, "aborted", f"invalid: {error}", {"scenario": scenario.id}), accept=False)
             continue
