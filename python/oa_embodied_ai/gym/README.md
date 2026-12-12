@@ -284,8 +284,11 @@ overshoot and runs the blind control. `tools/check_expert.py` runs the expert an
 `tools/expert_table.py` writes the expert's success table, with a replay and a hold-still control and a manifest.
 `tools/record_expert.py` records expert episodes as a C9 dataset; it needs `pip install -e "python[mujoco,lerobot]"` (Python 3.12 or
 later) and openamrobot-interfaces at the commit CI pins, found through `OA_INTERFACES_ROOT`. `--render fast` turns off shadows,
-reflections and the skybox (`RENDER_MODES` in `backends/mujoco_temp.py`); record and evaluate with the same setting.
-`tools/c10_policy.py --dataset <dataset> --out policy.json` writes that dataset's C10 policy; then run #5's `oa-c10-check --dataset-path <dataset> --policy policy.json`. Camera calibration stays NOT_VERIFIED: C10 accepts it only with a measured residual, and the simulated cameras have none.
+reflections and the skybox of the temporary backend (`RENDER_MODES` in `backends/mujoco_temp.py`); record and evaluate with the
+same setting. `--backend MODULE:CLASS` records on another MuJoCo backend, with `--backend-arg NAME=JSON` for its arguments (AG02's
+backend: `allow_unlocked=true` while the pin is not in the lock); the robot-configuration bytes are read from the pinned files and
+must match the backend's `model_sha256`.
+`tools/c10_policy.py --dataset <dataset> --out policy.json` writes that dataset's C10 policy; then run #5's `oa-c10-check --dataset-path <dataset> --policy policy.json --c9-schema <interfaces>/schemas/json/c9-lerobot-dataset.schema.json --report report.json`. This is a dummy run: the values are not reviewed, and several are read from the dataset under check. Camera calibration is NOT_VERIFIED unless the dataset was recorded with `--dummy-calibration`, which writes a placeholder residual (not a measurement; not for AG04 or a release).
 
 **Build and check the pinned scene.** In the upperbody-sw checkout, run the `build` steps of `config/robots/bp000/robot.yaml`, then
 those of `config/scenes/grocery.yaml` (`load_scene()["build"]` lists both in order). Then, in `python/`:
