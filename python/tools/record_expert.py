@@ -1,15 +1,21 @@
 """Record expert episodes as a C9 dataset (RC2-AG03): LeRobot 0.6.1 plus one C9 sidecar per episode, written while each one runs.
 
     OA_INTERFACES_ROOT=<openamrobot-interfaces checkout> PYTHONPATH=. python tools/record_expert.py --split train --count 10 \\
-        --out ../outputs/expert_c9 [--render fast]
+        --out ../outputs/expert_c9 [--render fast] [--backend MODULE:CLASS [--backend-arg NAME=JSON ...]]
 
 Needs MuJoCo, the pinned robot, LeRobot (extra `lerobot`, Python >= 3.12) and the C9 schema (openamrobot-interfaces at
 `c9_writer.INTERFACES_COMMIT`). One process. An episode is accepted when the task succeeds with no prohibited collision and no
 joint-limit violation (the AG03 criteria in #14); any other episode is left out of the dataset and listed with its reason in
 meta/openamrobot/rejected.json. The Gym's run manifest goes to meta/openamrobot/gym_manifest.json. Never runs on test.
+
+Any Backend will do (`--backend`, default the temporary one). The expert's IK needs a MuJoCo backend's `model` and `data`. The
+robot-configuration artifact is read from the pinned scene and robot files, not asked of the backend, and must hash to the
+backend's `model_sha256`.
 """
 
 import argparse
+import hashlib
+import importlib
 import json
 import pathlib
 import subprocess
@@ -17,7 +23,7 @@ import time
 from dataclasses import asdict
 
 from oa_embodied_ai.gym.backends.mujoco_ik import MujocoIk
-from oa_embodied_ai.gym.backends.mujoco_temp import RENDER_MODES, TempMujocoBackend
+from oa_embodied_ai.gym.backends.mujoco_temp import RENDER_MODES, hashed_model_bytes, scene_path
 from oa_embodied_ai.gym.c9_writer import (INTERFACES_COMMIT, LEROBOT_RELEASE_PIN, C9Writer, EpisodeEvidence, interfaces_root,
                                           load_c9_schema)
 from oa_embodied_ai.gym.expert import ScriptedExpert, load_expert_config
@@ -68,12 +74,41 @@ def software(backend_info: dict) -> list:
     ]
 
 
+DEFAULT_BACKEND = "oa_embodied_ai.gym.backends.mujoco_temp:TempMujocoBackend"
+
+
+def make_backend(spec: str, render, arguments):
+    """The backend class named MODULE:CLASS, built with the given keyword arguments; `render` only if chosen (the temporary
+    backend's option)."""
+    module, _, name = spec.partition(":")
+    kwargs = dict(arguments)
+    if render is not None:
+        kwargs["render"] = render
+    return getattr(importlib.import_module(module), name)(**kwargs)
+
+
+def model_bytes(info) -> bytes:
+    """The bytes the backend's `model_sha256` is the hash of, read from the pinned scene and robot files, so no backend method is
+    needed: the scene file and the robot file it includes, joined, without XML comments, as both the temporary backend
+    (`hashed_model_bytes`) and AG02's (`model_hash`) hash them. Refuses if they are not the model the backend loaded."""
+    data = hashed_model_bytes(scene_path(), load_scene())
+    found = hashlib.sha256(data).hexdigest()
+    if found != info.get("model_sha256"):
+        raise SystemExit(f"the scene and robot files hash to {found}, the backend's model_sha256 is {info.get('model_sha256')}: "
+                         "not recording")
+    return data
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--split", choices=("train", "val"), default="train")
     parser.add_argument("--count", type=int, help="only the first COUNT scenarios")
     parser.add_argument("--out", type=pathlib.Path, required=True, help="the dataset folder; must not exist")
-    parser.add_argument("--render", choices=sorted(RENDER_MODES), default="model", help="see RENDER_MODES in backends/mujoco_temp.py")
+    parser.add_argument("--backend", default=DEFAULT_BACKEND, help="MODULE:CLASS of the Backend to record on")
+    parser.add_argument("--backend-arg", action="append", default=[], metavar="NAME=JSON",
+                        help="a keyword argument for the backend, e.g. allow_unlocked=true")
+    parser.add_argument("--render", choices=sorted(RENDER_MODES), help="the temporary backend's render mode (RENDER_MODES in "
+                                                                       "backends/mujoco_temp.py); default the model's")
     parser.add_argument("--dataset-id", default=f"openamrobot/gym-{PICK_LIFT}-expert")
     parser.add_argument("--dummy-calibration", action="store_true",
                         help="dummy run only: write the placeholder calibration residual (c9_writer.DUMMY_CALIBRATION_RESIDUAL), "
@@ -86,7 +121,11 @@ def main():
         print(f"note: openamrobot-interfaces is at {interfaces}, CI pins {INTERFACES_COMMIT}")
     scenario_set = load_scenarios(scenario_path(TASK.name, args.split))
     scenarios = scenario_set.scenarios[:args.count]
-    config, backend = load_expert_config(), TempMujocoBackend(render=args.render)
+    arguments = {}
+    for item in args.backend_arg:
+        name, _, value = item.partition("=")
+        arguments[name] = json.loads(value)
+    config, backend = load_expert_config(), make_backend(args.backend, args.render, arguments)
     backend.reset(scenarios[0])
     info = backend.describe()
     manifest = build_manifest(load_scene(), backend.layout, backend.cameras, TASK, backend=type(backend).__name__,
@@ -97,7 +136,7 @@ def main():
     ours = embodied_ai_commit()
     writer = C9Writer(args.out, layout=backend.layout, cameras=backend.cameras, instruction=TASK.instruction,
                       dataset_id=args.dataset_id, dataset_revision=f"{args.split}-{ours[:12]}", backend=info,
-                      software=software(info), schema=schema, robot_configuration=backend.model_bytes(),
+                      software=software(info), schema=schema, robot_configuration=model_bytes(info),
                       release_pin=_release_pin(), dummy_calibration=args.dummy_calibration)
     expert = ScriptedExpert(backend.layout, MujocoIk(backend), config)
 

@@ -59,7 +59,7 @@ class TempMujocoBackend:
         path = scene_path()
         if not path.is_file():
             raise FileNotFoundError(f"{path} not found: build the scene (config/scenes/grocery.yaml) or set {CHECKOUT_ENV}")
-        self._scene, self._scene_path = load_scene(), path
+        self._scene = load_scene()
         self._scene_sha256 = _checked_scene_hash(path, self._scene)
         self.model = mujoco.MjModel.from_xml_path(str(path))
         self.data = mujoco.MjData(self.model)
@@ -112,13 +112,6 @@ class TempMujocoBackend:
 
     def task_state(self) -> TaskState:
         return TaskState(bodies=self._measure(), at_reset=self._at_reset)
-
-    def model_bytes(self) -> bytes:
-        """The bytes of the model this backend loaded (`hashed_model_bytes`), for a dataset's robot-configuration artifact."""
-        data = hashed_model_bytes(self._scene_path, self._scene)
-        if hashlib.sha256(data).hexdigest() != self._scene_sha256:
-            raise RuntimeError(f"{self._scene_path.parent}: the scene or robot file changed on disk after the backend loaded it")
-        return data
 
     def describe(self) -> Dict[str, Any]:
         return {"simulator": "mujoco", "version": self._mj.__version__, "nq": int(self.model.nq), "nv": int(self.model.nv),
