@@ -99,7 +99,11 @@ C9_CAMERAS: Tuple[Tuple[str, str, str], ...] = (
     ("base", "base_camera", "base_navigation"),
 )
 
+# Where the data comes from: provenance `source_profile`, the source-profile artifact and the C10 policy id.
 SOURCE_PROFILE = "openamrobot-gym-sim-v1"
+# The profile of the 16-value state and action features: the joint names, order and units C11 loads (PR #5 `training/config.py`,
+# docs/c10/robot-profile-compatibility-v1.md "Profile A"; the C9 valid example uses the same name). C11 refuses any other.
+FEATURE_PROFILE = "lerobot-v0.6.1-bi-openarm-position"
 TASK_INDEX = 0                  # one instruction per writer, so LeRobot gives it task index 0
 CLOCK_DOMAIN = "gym.sim_time"   # the backend's simulated time, Observation.time_s
 ENCODING = "rgb8"               # what every backend returns: uint8 RGB, height x width x 3 (interfaces.Observation)
@@ -313,7 +317,7 @@ class C9Writer:
     def sidecar(self, index: int, steps: Sequence[_Step], evidence: EpisodeEvidence) -> dict:
         origin_ns = _ns(steps[0].time_s)
         times = [_ns(s.time_s) - origin_ns for s in steps]
-        vector = {"dtype": "float32", "shape": [len(C9_JOINTS)], "profile": SOURCE_PROFILE}
+        vector = {"dtype": "float32", "shape": [len(C9_JOINTS)], "profile": FEATURE_PROFILE}
         features = {key: {"dtype": "video", "shape": list(_camera(self.cameras, gym).shape), "fps": self.fps, "encoding": ENCODING}
                     for key, gym in c9_image_keys(self.cameras).items()}
         features.update({key: dict(vector, dimensions=dims) for key, dims in feature_dimensions().items()})

@@ -88,6 +88,9 @@ def test_round_trip_through_lerobot(tmp_path):
     sidecar = json.loads((root / c9.SIDECAR_DIR / "episode-000000.json").read_text())
     assert c9.sidecar_problems(sidecar, schema) == []
     assert sidecar["native_lerobot"]["length"] == 5 and sidecar["openamrobot"]["provenance"]["data_origin"] == "synthetic"
+    # the features carry the profile C11 loads (PR #5); the provenance keeps where the data comes from
+    assert {sidecar["native_lerobot"]["features"][k]["profile"] for k in ("observation.state", "action")} == {c9.FEATURE_PROFILE}
+    assert sidecar["openamrobot"]["provenance"]["source_profile"] == c9.SOURCE_PROFILE != c9.FEATURE_PROFILE
     rejected = json.loads((root / c9.REJECTED_FILE).read_text())
     assert rejected["accepted"] == 1 and [r["reason"] for r in rejected["rejected"]] == ["dropped the product"]
     assert not (root / c9.SIDECAR_DIR / "episode-000001.json").exists()
@@ -157,6 +160,7 @@ def _check_c10_policy(root, layout, actions):
     assert all(v["max_identical_run"] == c10.max_identical_run(1.0, layout.rate_hz) for v in policy["video_content"].values())
     assert {a["kind"] for a in policy["artifacts"]} == set(c10.POLICY_ARTIFACT_KINDS)
     assert policy["source_profile"]["id"] == c9.SOURCE_PROFILE
+    assert {p["profile"] for p in policy["profiles"].values()} == {c9.FEATURE_PROFILE}
     assert set(policy["calibration"]) == {c9_key for c9_key, _, _ in c9.C9_CAMERAS}
     assert all(a == dict({k: c9.DUMMY_CALIBRATION_RESIDUAL[k] for k in ("unit", "name", "statistic", "method")}, max_value=0.0)
                for a in policy["calibration"].values())

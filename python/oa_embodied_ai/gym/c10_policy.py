@@ -24,8 +24,8 @@ import math
 import pathlib
 from typing import Any, Dict, List, Mapping, Optional
 
-from oa_embodied_ai.gym.c9_writer import (ARTIFACTS_FILE, C9_CAMERAS, DUMMY_CALIBRATION_RESIDUAL, LEROBOT_RELEASE_PIN, SIDECAR_DIR, SOURCE_PROFILE, c9_vector,
-                                          feature_dimensions)
+from oa_embodied_ai.gym.c9_writer import (ARTIFACTS_FILE, C9_CAMERAS, DUMMY_CALIBRATION_RESIDUAL, FEATURE_PROFILE, LEROBOT_RELEASE_PIN,
+                                          SIDECAR_DIR, SOURCE_PROFILE, c9_vector, feature_dimensions)
 from oa_embodied_ai.gym.spec import CONFIG_DIR, TASKS_DIR, Joint, JointLayout, choice, load_yaml
 
 VALUES_DIR = CONFIG_DIR / "c10"
@@ -127,7 +127,7 @@ def build_policy(root: pathlib.Path, *, source: str = DEFAULT_SOURCE, chosen: Op
                      + f"; chosen for this experiment: {chosen_text}. Action bounds, profile, identity, artifacts and "
                        f"release pin read from the dataset and the code, not typed."),
         "approved": True,
-        "profiles": {key: {"profile": SOURCE_PROFILE, "dimensions": dims, "reference_frame": None}
+        "profiles": {key: {"profile": FEATURE_PROFILE, "dimensions": dims, "reference_frame": None}
                      for key, dims in feature_dimensions().items()},
         "action_bounds": action_bounds(_layout(manifest)),
         "synchronization": {"max_skew_ns": value["max_skew_ns"]},
