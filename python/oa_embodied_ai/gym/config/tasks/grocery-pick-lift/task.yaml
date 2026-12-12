@@ -52,6 +52,16 @@ choices:
     basis: >-
       Longer than a lift that ends in a drop: in the blind control on val (tools/check_mujoco_temp.py, 9 Dec), the 3 episodes that
       lifted and dropped the product held it for at most 18 steps (0.6 s). robosuite and ManiSkill judge one step, which counts those.
+  max_still_s:
+    value: 1.0
+    owner: AG00
+    basis: >-
+      the longest the scene is meant to stand still, the default for C10's still-video check: the hold. Success needs the
+      product held hold_s (1.0 s) and ends the episode, and every expert phase before it moves the arm (expert.yaml phase_s).
+      gym/c10_policy.py sets video_content.max_identical_run per camera to ceil(max_still_s x fps) + 1 frames (the frame where
+      the pose stops, plus one per step): 31 at 30 Hz. Measured on 10 expert episodes, 11 Dec: at most 2 identical frames in a
+      row (base, head, right wrist), 1 (left wrist). Another experiment (teleop with pauses, say) passes its own value to
+      gym/c10_policy.py with a reason; this default is not edited for it.
   max_episode_s:
     value: 20.0
     owner: AG00

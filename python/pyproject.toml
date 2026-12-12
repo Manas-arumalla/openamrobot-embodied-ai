@@ -18,6 +18,8 @@ dependencies = [
 [project.optional-dependencies]
 gym = ["numpy"]
 mujoco = ["numpy", "mujoco==4.0.1; python_version >= '3.11'"]
+# LeRobot 0.6.1 needs Python >= 3.12; only gym/c9_writer.py imports it (manifest.LEROBOT_VERSION says why 0.6.1)
+lerobot = ["numpy", "lerobot[dataset]==0.6.1; python_version >= '3.12'"]
 test = ["pytest", "numpy"]
 
 [project.scripts]
@@ -27,7 +29,7 @@ oa-dataset-qa = "oa_embodied_ai.dataset_qa.cli:main"
 include = ["oa_embodied_ai*"]
 
 [tool.setuptools.package-data]
-"oa_embodied_ai.gym" = ["config/*.yaml", "config/robots/*/*.yaml", "config/scenes/*.yaml", "config/tasks/*/*.yaml", "config/tasks/*/scenarios/*.json"]
+"oa_embodied_ai.gym" = ["config/*.yaml", "config/robots/*/*.yaml", "config/scenes/*.yaml", "config/c10/*.yaml", "config/tasks/*/*.yaml", "config/tasks/*/scenarios/*.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

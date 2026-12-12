@@ -218,9 +218,14 @@ A stand-in is a value we chose until the real one arrives. `manifest.py` records
   filed. The base camera's is its datasheet's, 68 degrees vertical for a 16:10 sensor; the Gym renders it at 640x480, which gives
   83.9 degrees horizontal instead of the sensor's 94 (embodied-ai #24, D5).
 
+- Recorded datasets follow C9 v1, which is Proposed (openamrobot-interfaces, the commit CI pins). `c9_writer.py` converts joint values
+  from radians to degrees with one scale per joint, as the C9 converter (#6) does; signs and zero offsets are not checked against the
+  real arm, so the right gripper opens to negative degrees, as in the model.
+
 ### In progress
 
-- Names: the Gym uses the robot's joint and camera names (`openarm_left_joint1`, `head_camera`). C9 names them differently (`left_joint_1.pos` in degrees, `observation.images.head`); the mapping is C9's adapter profile, applied by the exporter, not by the Gym.
+- C10 on recorded Gym data: the checker (#5) rejects nothing, but without a reviewed C10 policy most checks report NOT_VERIFIED,
+  and C11 trains only when every check but `C10_REAL_EPISODE` passes.
 
 ## Reference
 
@@ -237,6 +242,8 @@ A stand-in is a value we chose until the real one arrives. `manifest.py` records
 | `manifest.py` | `load_scene()`, which reads a scene and the robot pin it is built from as one; the run manifest, including the list of stand-ins in use |
 | `rollout.py` | One episode of a policy on a backend; ends at success, failure or the time limit |
 | `recording.py` | What a recorded step may contain (never `privileged`) |
+| `c9_writer.py` | Writes episodes as a C9 dataset while they run: LeRobot 0.6.1 frames under C9 names (`left_joint_1.pos` in degrees, `observation.images.head`) and one C9 sidecar per episode, checked against the C9 schema. A rejected episode is left out and listed with its reason in `meta/openamrobot/rejected.json`. The only module that uses C9 names; imports LeRobot only when a writer is opened. Also writes the bytes behind every hash a sidecar declares (`meta/openamrobot/artifacts/`, listed in `artifacts.json`) and the dataset identity in `meta/info.json` |
+| `c10_policy.py` | Builds the policy C10 (#5 `oa-c10-check`) checks a Gym dataset against: bounds, profile, identity, artifacts and release pin read from the dataset; values from `config/c10/<source>.yaml` and the task's `max_still_s`. A value chosen for one experiment is passed with a reason and recorded in the policy; the files are not edited for it. `approved: true` is only C10's input flag: the policy says its values are not reviewed |
 | `conformance.py` | Checks every backend must pass |
 | `fake.py` | In-memory backend for tests, no simulator |
 | `backends/mujoco_temp.py` | Temporary MuJoCo backend, until AG02 replaces it |
@@ -275,6 +282,10 @@ tracking issue (`tests/_robot.py`). Set `OA_GYM_REQUIRE_ROBOT=1` in a job that h
 instead of skipping. `tools/check_mujoco_temp.py` (also needs Pillow) renders the cameras, measures joint-limit
 overshoot and runs the blind control. `tools/check_expert.py` runs the expert and reports success, clearance and joint ranges.
 `tools/expert_table.py` writes the expert's success table, with a replay and a hold-still control and a manifest.
+`tools/record_expert.py` records expert episodes as a C9 dataset; it needs `pip install -e "python[mujoco,lerobot]"` (Python 3.12 or
+later) and openamrobot-interfaces at the commit CI pins, found through `OA_INTERFACES_ROOT`. `--render fast` turns off shadows,
+reflections and the skybox (`RENDER_MODES` in `backends/mujoco_temp.py`); record and evaluate with the same setting.
+`tools/c10_policy.py --dataset <dataset> --out policy.json` writes that dataset's C10 policy; then run #5's `oa-c10-check --dataset-path <dataset> --policy policy.json`. Camera calibration stays NOT_VERIFIED: C10 accepts it only with a measured residual, and the simulated cameras have none.
 
 **Build and check the pinned scene.** In the upperbody-sw checkout, run the `build` steps of `config/robots/bp000/robot.yaml`, then
 those of `config/scenes/grocery.yaml` (`load_scene()["build"]` lists both in order). Then, in `python/`:

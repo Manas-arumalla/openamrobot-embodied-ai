@@ -1,0 +1,36 @@
+# C10 values for data recorded in the Gym with a MuJoCo backend that renders every camera on every step (the temporary backend;
+# AG02's does the same, `step()` -> `_observe()`). The C10 checks are #5's (`dataset_qa`); this file holds only the values they
+# compare against that are ours to set. gym/c10_policy.py turns it into #5's policy, together with what is read, never written
+# here: action bounds and profiles from the robot (the joint layout and C9 names), the identity, artifacts and release pin from
+# the dataset, and the video still time from the task (`max_still_s` in task.yaml).
+#
+# Values chosen for one experiment are passed to gym/c10_policy.py with a reason; this file is not edited for them.
+schema_version: 1
+name: mujoco-sim
+choices:
+  max_skew_ns:
+    value: 0
+    owner: AG00
+    basis: >-
+      one simulated clock: every stream of a frame is produced at the same simulated time, so the skew between observation
+      streams is 0 by construction; the sidecar declares the same tolerance (c9_writer, `synchronization.tolerance_ns`), and #5
+      requires the two to be equal
+  action_latency_ns:
+    value: {min_ns: 0, max_ns: 0, reference_frame_offset: 0}
+    owner: AG00
+    basis: >-
+      the episode loop chooses action[t] from observation[t] and stamps it with that observation's simulated time
+      (rollout.run_episode, c9_writer `_sample`), so the action's latency against its own frame (offset 0) is 0
+  stream_quality:
+    value: {max_freshness_ns: 0, max_sequence_gap: 0, max_reuse: 0, min_fps: rate_rounded_to_ns}
+    owner: AG00
+    basis: >-
+      every step renders every camera and reads the state anew, so no frame is stale (freshness 0), skipped (gap 0) or reused
+      (reuse 0). min_fps `rate_rounded_to_ns` = 1e9 / ceil(1e9 / fps): timestamps are whole nanoseconds, so the measured rate
+      can fall just below the nominal one (29.999999999 Hz measured at 30 Hz, 11 Dec); the bound allows every period rounded up
+      (33,333,334 ns at 30 Hz). A missing render would still fail: one dropped frame lowers the rate by about 1/300 per episode
+not_set:
+  calibration: >-
+    no value: C10 accepts a camera calibration only with a measured residual, and the simulated cameras' values come from the
+    model with nothing measured (the sidecars say `not_measured`). C10_CALIBRATION stays NOT_VERIFIED until a residual is
+    measured or C10 treats simulated cameras differently; open, see the AG03 log

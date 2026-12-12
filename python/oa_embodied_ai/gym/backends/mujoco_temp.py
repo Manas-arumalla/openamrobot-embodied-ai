@@ -24,6 +24,14 @@ from oa_embodied_ai.gym.spec import (CHECKOUT_ENV, CameraMap, JointLayout, load_
 
 KEYFRAME = "L1000_home"
 SETTLE_S = 0.4   # as in pick.py: the base settles on its wheels and the product on the tote
+# What the renderer draws (MuJoCo mjtRndFlag). `model`: as the scene defines it (its lights cast shadows; reflective materials).
+# `fast`: shadows, reflections and skybox off, 9.5 ms instead of 37 ms per 640x480 image, whatever the size (Apple M1 Pro,
+# MuJoCo 4.0.1, 11 Dec 2026; the scene has 994 geoms and 2 shadow-casting lights). The images differ: record and evaluate with
+# the same mode. describe() reports it.
+RENDER_MODES: Dict[str, Dict[str, bool]] = {
+    "model": {},
+    "fast": {"mjRND_SHADOW": False, "mjRND_REFLECTION": False, "mjRND_SKYBOX": False},
+}
 
 
 def checkout_path() -> pathlib.Path:
@@ -35,8 +43,12 @@ def scene_path() -> pathlib.Path:
 
 
 class TempMujocoBackend:
-    def __init__(self, layout: Optional[JointLayout] = None, cameras: Optional[CameraMap] = None) -> None:
+    def __init__(self, layout: Optional[JointLayout] = None, cameras: Optional[CameraMap] = None, render: str = "model") -> None:
         import mujoco
+
+        if render not in RENDER_MODES:
+            raise ValueError(f"render must be one of {sorted(RENDER_MODES)}, not {render!r}")
+        self.render_mode = render
 
         self._mj = mujoco
         self.layout = layout or load_joint_layout()
@@ -47,7 +59,7 @@ class TempMujocoBackend:
         path = scene_path()
         if not path.is_file():
             raise FileNotFoundError(f"{path} not found: build the scene (config/scenes/grocery.yaml) or set {CHECKOUT_ENV}")
-        self._scene = load_scene()
+        self._scene, self._scene_path = load_scene(), path
         self._scene_sha256 = _checked_scene_hash(path, self._scene)
         self.model = mujoco.MjModel.from_xml_path(str(path))
         self.data = mujoco.MjData(self.model)
@@ -101,10 +113,17 @@ class TempMujocoBackend:
     def task_state(self) -> TaskState:
         return TaskState(bodies=self._measure(), at_reset=self._at_reset)
 
+    def model_bytes(self) -> bytes:
+        """The bytes of the model this backend loaded (`hashed_model_bytes`), for a dataset's robot-configuration artifact."""
+        data = hashed_model_bytes(self._scene_path, self._scene)
+        if hashlib.sha256(data).hexdigest() != self._scene_sha256:
+            raise RuntimeError(f"{self._scene_path.parent}: the scene or robot file changed on disk after the backend loaded it")
+        return data
+
     def describe(self) -> Dict[str, Any]:
         return {"simulator": "mujoco", "version": self._mj.__version__, "nq": int(self.model.nq), "nv": int(self.model.nv),
                 "timestep_s": float(self.model.opt.timestep), "keyframe": KEYFRAME,
-                "settle_s": SETTLE_S, "gravity_feed_forward": "14 arm joints, controller side",
+                "settle_s": SETTLE_S, "render": self.render_mode, "gravity_feed_forward": "14 arm joints, controller side",
                 "stand_in": True, "stand_in_reason": "temporary MuJoCo backend until AG02 is ready",
                 "expansion_sha256": self._scene["expansion_sha256"], "model_sha256": self._scene_sha256,
                 "upperbody_sw": {"repository": self._scene["repository"], "commit": self._scene["commit"],
@@ -198,7 +217,10 @@ class TempMujocoBackend:
 
     def _render(self, name: str, height: int, width: int) -> np.ndarray:
         if (height, width) not in self._renderers:
-            self._renderers[height, width] = self._mj.Renderer(self.model, height, width)
+            renderer = self._mj.Renderer(self.model, height, width)
+            for flag, value in RENDER_MODES[self.render_mode].items():
+                renderer.scene.flags[getattr(self._mj.mjtRndFlag, flag)] = value
+            self._renderers[height, width] = renderer
         renderer = self._renderers[height, width]
         renderer.update_scene(self.data, camera=name)
         return renderer.render().copy()
@@ -211,13 +233,18 @@ class TempMujocoBackend:
                            time_s=float(self.data.time), privileged=privileged)
 
 
-def _checked_scene_hash(path: pathlib.Path, scene: dict) -> str:
-    """Hash of the scene and the robot file it includes, without XML comments (the generator's header varies). Fails if it is not the
-    pinned one. Mesh files are not hashed."""
+def hashed_model_bytes(path: pathlib.Path, scene: dict) -> bytes:
+    """The bytes `model_sha256` is the hash of: the scene file and the robot file it includes, joined, without XML comments (the
+    generator's header varies). Mesh files are not included."""
     robot = (path.parent / pathlib.Path(scene["robot_file"]).name).read_bytes()
     if scene["expansion_sha256"].encode() not in robot:
         raise ValueError(f"{path.parent}: the robot was not generated from expansion {scene['expansion_sha256']}")
-    found = hashlib.sha256(re.sub(rb"<!--.*?-->", b"", path.read_bytes() + robot, flags=re.DOTALL)).hexdigest()
+    return re.sub(rb"<!--.*?-->", b"", path.read_bytes() + robot, flags=re.DOTALL)
+
+
+def _checked_scene_hash(path: pathlib.Path, scene: dict) -> str:
+    """Hash of `hashed_model_bytes`. Fails if it is not the pinned one."""
+    found = hashlib.sha256(hashed_model_bytes(path, scene)).hexdigest()
     accepted = accepted_model_hashes(scene)
     if found not in accepted:
         raise ValueError(f"{path.parent}: the scene or robot file differs from the pinned one (model_sha256 is {found}, "
