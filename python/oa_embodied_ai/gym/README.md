@@ -195,10 +195,10 @@ A stand-in is a value we chose until the real one arrives. `manifest.py` records
 
 ### Known issues
 
-- Scene hash per OS: the same pin gives a different model file on macOS and on Linux. The upperbody-sw generator computes the base
-  camera's field of view with `tan` and `atan`, whose last bit differs between the two C maths libraries, and writes all 17 digits
-  (46.81691742999967 on macOS, 46.816917429999684 on Linux). Nothing else differs. `model_sha256` is the Linux build;
-  `same_pin_builds` accepts the macOS one. Planned: one build published by upperbody-sw, pinned by its hash.
+- Scene hash per OS: at this pin, macOS arm64 and Linux amd64 builds give the same `model_sha256` and byte-identical model and
+  mesh files, so the scene lists no `same_pin_builds`. This is not guaranteed for later pins: the upperbody-sw generator computes
+  rotations with `math.sin` and `math.cos` (`urdf_model.py`), whose last bit can differ between the two C maths libraries, as
+  `tan` and `atan` did for the base camera at an earlier pin (openamr-upperbody-sw #166). Rebuild on both after a re-pin.
 - `test_conforms_on_two_scenarios` failed about one run in three or four up to 9 Dec: with two MuJoCo backends open at the same
   time, the head image at the first step sometimes differed. Not reproduced on 11 Dec: 0 of 10 runs of the test, 0 of 8 of its module,
   0 of 60 pixel-by-pixel comparisons of two backends. If it fails again, record the number of differing pixels and the largest value.
