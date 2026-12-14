@@ -1,6 +1,7 @@
 """AG00 seed splits, gate verdict and run manifest."""
 
 import functools
+import subprocess
 from dataclasses import replace
 
 import pytest
@@ -11,7 +12,8 @@ from oa_embodied_ai.gym import manifest as m
 from oa_embodied_ai.gym import splits as s
 from oa_embodied_ai.gym.spec import PICK_LIFT, TASKS_DIR
 from oa_embodied_ai.gym.scenarios import ScenarioSet, sample_scenarios
-from oa_embodied_ai.gym.spec import SCENES_DIR, load_camera_map, load_joint_layout, load_yaml, pinned_text, robot_dir
+from oa_embodied_ai.gym.spec import (SCENES_DIR, RobotModelMissing, load_camera_map, load_joint_layout, load_yaml, pinned_text,
+                                     robot_dir)
 from oa_embodied_ai.gym.task import CollisionEvent, EpisodeOutcome, LimitViolation, load_task
 
 
@@ -171,7 +173,7 @@ def test_the_scene_is_built_from_its_robot_pin_and_has_no_pin_of_its_own(tmp_pat
 def test_the_default_scene_keeps_every_key_of_the_former_single_pin():
     scene = m.load_scene()
     assert all(scene[key] for key in m.SCENE_KEYS) and (scene["name"], scene["robot"]) == ("grocery", "bp000")
-    assert set(scene["licences"]) == {"openamr-upperbody-sw", "openamr-platform-sw", "openarm_description", "mujoco"}
+    assert set(scene["licences"]) == {"openamr-upperbody-sw", "openamr-platform-sw", "openarm_description", "openarm_mujoco", "mujoco"}
 
 
 def test_versions_and_revisions_are_read_from_the_pinned_repository():
@@ -187,12 +189,38 @@ def test_versions_and_revisions_are_read_from_the_pinned_repository():
     pins = yaml.safe_load(pinned_text(robot["upstream_pins_file"], robot))["pins"]
     assert scene["licences"]["openarm_description"]["revision"] == pins["openarm_description"]
     assert scene["licences"]["openamr-upperbody-sw"]["revision"].startswith(robot["commit"] + " with " + robot["patches"][0]["commit"])
+    sim_pins = yaml.safe_load(pinned_text(robot["sim_pins_file"], robot))
+    assert scene["licences"]["openarm_mujoco"]["revision"] == sim_pins["openarm_mujoco"]["commit"]
 
 
-def test_a_file_changed_by_a_patch_is_not_read_at_the_pinned_commit():
-    robot = load_yaml(robot_dir("bp000") / "robot.yaml")
-    with pytest.raises(ValueError, match="changed by patch"):
-        pinned_text("ros2/src/openamrobot_upperbody_description/config/datums.yaml", robot)
+def _git(repo, *args):
+    return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, check=True).stdout.strip()
+
+
+def _commit(repo, files, message):
+    for name, text in files.items():
+        (repo / name).write_text(text)
+    _git(repo, "add", *files)
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", message)
+    return _git(repo, "rev-parse", "HEAD")
+
+
+def test_a_file_a_patch_changes_is_read_as_the_patched_tree_has_it(tmp_path):
+    _git(tmp_path, "init", "-q")
+    base = _commit(tmp_path, {"a.yaml": "a: 1\n", "b.yaml": "b: 1\n"}, "base")
+    pinned = _commit(tmp_path, {"b.yaml": "b: 2\n"}, "pinned")              # the pin's commit
+    adds = _commit(tmp_path, {"new.yaml": "n: 1\n"}, "adds a file")         # made on `pinned`
+    changes = _commit(tmp_path, {"a.yaml": "a: 3\n"}, "changes a file")    # made on `adds`, same a.yaml as `pinned`
+    _git(tmp_path, "checkout", "-q", base)
+    elsewhere = _commit(tmp_path, {"b.yaml": "b: 9\n"}, "made on another b.yaml")
+    pin = {"commit": pinned, "patches": [{"commit": adds}, {"commit": changes}]}
+    assert pinned_text("b.yaml", pin, tmp_path) == "b: 2\n"                 # no patch changes it
+    assert pinned_text("new.yaml", pin, tmp_path) == "n: 1\n"               # added by a patch
+    assert pinned_text("a.yaml", pin, tmp_path) == "a: 3\n"                 # changed by a patch
+    with pytest.raises(ValueError, match="another version"):
+        pinned_text("b.yaml", {"commit": pinned, "patches": [{"commit": elsewhere}]}, tmp_path)
+    with pytest.raises(RobotModelMissing):
+        pinned_text("missing.yaml", pin, tmp_path)
 
 
 def test_a_task_names_its_scene_and_has_its_own_gate(tmp_path):

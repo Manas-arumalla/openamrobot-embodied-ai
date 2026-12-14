@@ -92,14 +92,18 @@ def _required_version(requirements: str, package: str) -> str:
 
 def _with_revisions(licences: Mapping[str, dict], robot: dict, mujoco_version: str) -> Dict[str, dict]:
     """Each licence entry with its revision: given, or the pinned commit (with patches) for the pinned repository itself, or an
-    `upstream_pin` key of the robot's `upstream_pins_file`, or the MuJoCo version."""
-    upstream = None
+    `upstream_pin` key of the robot's `upstream_pins_file`, or the commit of a `sim_pin` key of its `sim_pins_file`, or the MuJoCo
+    version."""
+    upstream = sim = None
     found = {}
     for name, entry in licences.items():
         entry = dict(entry)
         if entry.get("upstream_pin"):
             upstream = upstream or pinned_yaml(robot["upstream_pins_file"], robot)["pins"]
             entry["revision"] = upstream[entry.pop("upstream_pin")]
+        elif entry.get("sim_pin"):
+            sim = sim or pinned_yaml(robot["sim_pins_file"], robot)
+            entry["revision"] = sim[entry.pop("sim_pin")]["commit"]
         elif not entry.get("revision") and entry["source"].rstrip("/").endswith(robot["repository"]):
             patches = [f"{p['commit']} (#{p['pr']})" for p in robot.get("patches") or ()]
             entry["revision"] = robot["commit"] + (" with " + ", ".join(patches) + " applied" if patches else "")

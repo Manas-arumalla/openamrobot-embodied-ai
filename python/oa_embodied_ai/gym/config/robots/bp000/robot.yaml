@@ -4,19 +4,22 @@
 schema_version: 1
 name: bp000
 repository: openAMRobot/openamr-upperbody-sw
-commit: afd32f8a9a3bfcd29c8fb8130530d5350a4f7d70   # head of draft PR #87 (grocery scene), stacked on #80 -> #69
+commit: ea2005923d28b5c8f98ebd5c4deacb77b2c3cfd8   # main; has #158 (platform-sw pin 2ac4070) and #159 (finger option A)
 configuration: bp000
-expansion_sha256: f58bee633054de7188357d0a160a7b13874a636c81058dcee34677f82ddbce86   # with ub #109; not in the lock (the locked bp000 value is 5d9a1b51...)
+expansion_sha256: 20b7ed630c810a5a2409a9b95d2db810f9e3e05e093c07d0075dbdb1add98ee2   # with the patches below; in the lock of the patched tree
 robot_file: build/sim/bp000/openamrobot_bp000.xml   # relative to the upperbody-sw checkout
-# Source files read at `commit` (git show), relative to the checkout:
+# Source files read at `commit` with `patches` applied (git show), relative to the checkout:
 controllers_file: ros2/src/openamrobot_upperbody_control/config/arm_controllers.yaml   # which controller drives which joint
 upstream_pins_file: ros2/src/openamrobot_upperbody_description/config/upstream_pins.yaml   # revisions of what the robot is built from
+sim_pins_file: simulation/sim_pins.yaml   # revision of openarm_mujoco, whose finger collision pieces the generator loads
 patches:   # applied on top of `commit`, in order, before generating
-  - {pr: 109, commit: 5f942c9e57d84cd59d4be439b65561de9fbd0a76, what: wrist camera poses from upstream openarm_description camera_view_frame, status: draft}
+  - {pr: 169, commit: a9d0451420ce46c589dd16d5f6fa40cc1362b059, what: "the grocery scene for MuJoCo (the scene half of #87)", status: open}
+  - {pr: 109, commit: e8a5d29730ca629e38169f2570b7b84778ae06c9, what: wrist camera poses from upstream openarm_description camera_view_frame, status: draft}
+  - {pr: 109, commit: d2985a2aab901d4e25c0e1028dffbb047cc63c4c, what: "lock entries for #109's expansion (Manas-arumalla/openamr-upperbody-sw lock/pr109-entries; embodied-ai #24 D2)", status: proposed}
 build:
-  - "cherry-pick each of `patches` onto `commit`, fetched by its full hash (a PR head moves when the PR is rebased): git fetch origin 5f942c9e57d84cd59d4be439b65561de9fbd0a76; git cherry-pick 5f942c9e57d84cd59d4be439b65561de9fbd0a76"
+  - "cherry-pick each of `patches` onto `commit`, in order, fetched by its full hash (a PR head moves when the PR is rebased): git fetch origin <commit>; git cherry-pick <commit>"
   - "remove build/sim/bp000/meshes (the generator adds to it and never empties it)"
-  - "generate the robot (ROS 2 Jazzy, xacro) with the pinned platform-sw and openarm_description, lock check off (see stand_in; generate.py has no option for it): PYTHONPATH=simulation python -c \"from openamr_sim import expand, mjcf; mjcf.generate(expand.expand('bp000', '<platform-sw>', '<openarm_description>', check_lock=False), 'build/sim/bp000')\"; see docs/simulators.md"
+  - "generate the robot with ROS 2 Jazzy and the hash-checked xacro wheel (docs/simulators.md, Regenerate), the lock check on, with platform-sw and openarm_description at `upstream_pins_file` and openarm_mujoco at `sim_pins_file`: simulation/tools/generate.py --config bp000 --platform-sw <checkout> --openarm-description <checkout> --openarm-mujoco <checkout> --out build/sim"
 licences:   # licence and source of everything the robot model is built from; load_scene() adds each revision
   openamr-upperbody-sw:
     licence: MIT; CERN-OHL-P-2.0 for CAD-derived robot geometry   # LICENSING.md
@@ -29,10 +32,13 @@ licences:   # licence and source of everything the robot model is built from; lo
     licence: Apache-2.0                                           # LICENSE.txt
     source: https://github.com/enactic/openarm_description
     upstream_pin: openarm_description
+  openarm_mujoco:
+    licence: Apache-2.0                                           # LICENSE
+    source: https://github.com/enactic/openarm_mujoco
+    sim_pin: openarm_mujoco                                       # revision: the commit of this key of `sim_pins_file`
 stand_in: >-
-  Generated with the lock check off because the xacro build in the lock is no longer served (ub #104); the expansion hash equals
-  the locked value. Fingers are single convex hulls until the choice in ub #111. Wrist camera poses are ub #109's (draft, provisional: upstream's
-  CAD-derived camera_view_frame, not a measurement of our kit) until the datum owners decide; AG02 uses the same values.
+  Wrist camera poses are ub #109's (draft, provisional: upstream's CAD-derived camera_view_frame, not a measurement of our kit) until
+  the datum owners decide; AG02 uses the same values. The scene (ub #169) and #109 with its lock entries are patches until they merge.
 
 # Every robot fact the Gym uses, where it is read from (a key of this file) and how. Values are read when a run starts and recorded in
 # the run manifest; none is copied here. spec.py ROBOT_READS must list the same facts (tests check).
@@ -61,9 +67,11 @@ choices:
     owner: AG02
     basis: >-
       proposed by AG00 for AG02 to confirm or change: the size the ACT baseline reads for the base and wrist streams (embodied-ai
-      PR #5, training/dataset.py: 480x640) and the base camera's simulated sensor (platform-sw gazebo_control.xacro: 640x480).
-      The head stream there is 720x1280, so for the head camera this differs; the baseline resizes every image to 224x224
-      (training/config.py image_size)
+      PR #5, training/dataset.py: 480x640). platform-sw's Gazebo camera_sensor is 640x480 (gazebo_control.xacro), but it is not
+      the 2.0 hardware's base camera (ub sim_dynamics/engine_overrides.yaml). The head stream there is 720x1280, so for the head camera this differs; the baseline resizes every image to 224x224
+      (training/config.py image_size). The robot model's base camera (Orbbec Gemini 336L) is the datasheet's 68 degrees vertical
+      for a 1280x800 sensor (94.4 degrees horizontal); at 640x480 that is 83.9 degrees horizontal. Open for AG02:
+      embodied-ai #24, D5
   floor_contacts:
     value: ["*wheel_link", "*caster_link"]
     owner: robot team
@@ -76,5 +84,5 @@ layout_stand_in: >-
 cameras_stand_in: >-
   Calibration is the simulation model's (vertical field of view only; extrinsics are the model's camera frames). The head and wrist
   cameras' field of view (45 degrees) is a placeholder: the robot description states it unknown until a datasheet is filed
-  (sim_dynamics/engine_overrides.yaml, cameras). The base camera's comes from its simulated sensor. Wrist camera poses are ub #109's
+  (sim_dynamics/engine_overrides.yaml, cameras). The base camera's is its datasheet's (68 degrees vertical). Wrist camera poses are ub #109's
   provisional values, not measured on our kit.

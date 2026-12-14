@@ -3,24 +3,18 @@
 schema_version: 1
 name: grocery
 robot: bp000              # config/robots/bp000/robot.yaml
-source: pull request 87 (draft, not merged)
-model_sha256: e721c2b600f6adae43daff3e3f0a863667d469de67a68cf1f7dd58797af04f88       # scene + robot file, without XML comments; robot with ub #109; built on Linux
-# Other builds of the same pin, accepted by the backend; scenario files and manifests record model_sha256 above, describe() the hash
-# found. The generator writes one float differently per OS, so one pin gives one file per OS (README, "Scene hash per OS").
-same_pin_builds:
-  - sha256: d037a73f32169d946fc9657b59e4e93c94ab7c42a72a3535a5a7ba6f0424e1d5
-    built_on: macOS arm64
-    differs_by: "base_camera fovy 46.81691742999967 (macOS) vs 46.816917429999684 (Linux): ub mjcf.py _gazebo_fovy() uses math.tan/atan, whose last bit differs between macOS libm and glibc, and writes 17 digits. Nothing else differs; meshes are byte-identical"
-    checked: "11 Dec 2026: one expansion (f58bee63), MJCF generated on macOS arm64 and in Docker python:3.12-slim on linux/amd64 and linux/arm64 with ub simulation/requirements.txt; both Linux builds give model_sha256, the same as a second machine (Ubuntu 24.04)"
+source: ub pull request 169 (open), a patch of the robot pin
+model_sha256: c75c90f5995555743ff0d9f2c9b59fd617f8424470396a57c4e8f5fd3e4cb7fd       # scene + robot file, without XML comments; built on Linux (ROS 2 Jazzy, linux/amd64)
 mujoco_requirements: simulation/requirements.txt   # read at the robot pin's commit: its `mujoco==` line is the version; the backend refuses any other
 scene_file: build/grocery/mujoco/grocery_scene.xml       # relative to the upperbody-sw checkout
-scene_source: simulation/scenes/grocery/store.yaml       # what the scene is built from; read at the robot pin's commit
+scene_source: simulation/scenes/grocery/store.yaml       # what the scene is built from; read at the robot pin's commit with its patches
 build:
   - "compose the scene: simulation/scenes/grocery/compose_mujoco.py --robot <the robot pin's robot_file> --out <the directory of scene_file>"
 licences:   # licence and source of what the scene is built from, besides the robot; load_scene() adds each revision
   mujoco: {licence: Apache-2.0, source: "https://github.com/google-deepmind/mujoco"}   # revision: the MuJoCo version
 stand_in: >-
-  Draft PR #87 is pinned until ub #69 and #87 merge. The robot it is composed with includes ub #109 (see the robot pin).
+  The scene is ub #169, applied as a patch of the robot pin until it merges. The robot it is composed with includes ub #109 (see
+  the robot pin).
 
 # Every scene fact the Gym uses, where it is read from and how. Read when a run starts, recorded in the run manifest; none is
 # copied here. spec.py SCENE_READS must list the same facts (tests check).

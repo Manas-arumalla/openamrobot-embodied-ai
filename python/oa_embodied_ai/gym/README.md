@@ -206,12 +206,14 @@ A stand-in is a value we chose until the real one arrives. `manifest.py` records
 ### Stand-ins until other work lands
 
 - The temporary MuJoCo backend, until AG02 replaces it.
-- The scene is pinned to draft openamr-upperbody-sw #87, with the single-hull fingers, until the finger shapes are chosen (openamr-upperbody-sw #111).
+- The robot pin is openamr-upperbody-sw main with three patches: the grocery scene (#169, open), the wrist camera poses (#109,
+  draft) and their lock entries (proposed for #109). Each patch is dropped from the pin once it merges.
 - The wrist camera poses: the robot pin includes openamr-upperbody-sw #109 (draft), the values AG02 also uses, provisional until the
   datum owners decide. At the grasp the product is closer than the scene's 4 cm near plane, so part of it is cut from the wrist image.
 - Camera values come from the simulation model, labelled `sim-model` as the Gym spec requires, until calibrated values exist. The
   head and wrist cameras' field of view (45 degrees) is a placeholder: the robot description states it unknown until a datasheet is
-  filed. The base camera's comes from its simulated sensor.
+  filed. The base camera's is its datasheet's, 68 degrees vertical for a 16:10 sensor; the Gym renders it at 640x480, which gives
+  83.9 degrees horizontal instead of the sensor's 94 (embodied-ai #24, D5).
 
 ### In progress
 
