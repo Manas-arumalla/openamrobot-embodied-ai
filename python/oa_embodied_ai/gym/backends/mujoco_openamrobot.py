@@ -146,7 +146,8 @@ class MujocoOpenAMRobotBackend:
                 "nq": int(self.model.nq), "nv": int(self.model.nv), "timestep_s": float(self.model.opt.timestep),
                 "substeps": self._substeps, "rate_hz": float(self.layout.rate_hz), "keyframe": KEYFRAME, "settle_s": SETTLE_S,
                 "gravity_feed_forward": "14 arm joints, controller side",
-                "camera_extrinsics": {c.key: self._extrinsics(c.sim_name) for c in self.cameras.cameras}}
+                "camera_extrinsics": {c.key: self._extrinsics(c.sim_name) for c in self.cameras.cameras},
+                "root_pose": [float(v) for v in self._pose(self._root)]}
 
     def close(self) -> None:
         for renderer in self._renderers.values():
