@@ -282,19 +282,32 @@ def _git_show(checkout: str, commit: str, relative: str, patches: Tuple[str, ...
     def git(*args: str) -> str:
         return subprocess.run(["git", "-C", checkout, *args], capture_output=True, text=True, check=True).stdout
 
+    def show(revision: str) -> Optional[str]:   # None: the file is not in that revision
+        run = subprocess.run(["git", "-C", checkout, "show", f"{revision}:{relative}"], capture_output=True, text=True)
+        return run.stdout if run.returncode == 0 else None
+
     try:
-        text = git("show", f"{commit}:{relative}")
-        changed = [patch for patch in patches if relative in git("show", "--name-only", "--format=", patch).split()]
+        git("rev-parse", "--verify", f"{commit}^{{commit}}")
+        text = show(commit)
+        for patch in patches:
+            if relative not in git("show", "--name-only", "--format=", patch).split():
+                continue
+            # A cherry-pick gives the patch's version of the file exactly when the patch was made on the version the tree has.
+            if show(f"{patch}^") != text:
+                raise ValueError(f"{relative}: patch {patch} was made on another version of it than {commit} with the earlier "
+                                 "patches has; read it from the patched tree")
+            text = show(patch)
     except (OSError, subprocess.CalledProcessError) as error:
-        raise RobotModelMissing(f"{relative} at {commit} is not readable in {checkout} (set {CHECKOUT_ENV})") from error
-    if changed:
-        raise ValueError(f"{relative} is changed by patch {changed[0]}: read it from the patched tree, not from {commit}")
+        raise RobotModelMissing(f"{relative} at {commit} or a patch is not readable in {checkout} (set {CHECKOUT_ENV})") from error
+    if text is None:
+        raise RobotModelMissing(f"{relative} is not in {commit} with its patches ({checkout})")
     return text
 
 
 def pinned_text(relative: str, pin: dict, checkout: Optional[pathlib.Path] = None) -> str:
-    """A source file of the pinned repository as it is at the pinned commit (`git show`), whatever the checkout has checked out.
-    Refuses a file that one of the pin's patches changes."""
+    """A source file of the pinned repository as it is at the pinned commit with the pin's patches applied in order (`git show`),
+    whatever the checkout has checked out. A file a patch changes is read from that patch's commit, and refused if the patch was
+    made on another version of the file."""
     patches = tuple(patch["commit"] for patch in pin.get("patches") or ())
     return _git_show(str(checkout or upperbody_checkout()), pin["commit"], relative, patches)
 
