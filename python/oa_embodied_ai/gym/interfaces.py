@@ -102,7 +102,7 @@ class Backend(Protocol):
         """Facts for the manifest. `check_backend` requires these keys:
         - `stand_in` (bool): the backend itself is temporary; `stand_in_reason` says why.
         - `expansion_sha256`, `model_sha256` and `upperbody_sw` (`repository`, `commit`, `patches`): the robot and scene it loaded. A
-          verdict without them is INCOMPLETE (`gate.judge`).
+          verdict without them is INCOMPLETE (`evaluation.gate.judge`).
         - `keyframe`: the start state of `reset()`; it must be the task's `start_keyframe`.
         `camera_extrinsics` is optional: per camera key, `parent_body` (the robot's root body), `position` (m) and `quaternion` (wxyz)
         of the camera in it, at the current state, in the camera frame of conventions.yaml. Other keys are free (simulator version,
