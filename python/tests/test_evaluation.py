@@ -13,6 +13,9 @@ import pytest
 from oa_embodied_ai.evaluation import gate as g
 from oa_embodied_ai.evaluation.closed_loop import evaluate
 from oa_embodied_ai.evaluation.gate import wilson_interval
+from oa_embodied_ai.evaluation.trained_policy import (GYM_MANIFEST, INFO, SOURCE_PROFILE, check_trained_on, gym_action,
+                                                     read_dataset)
+from oa_embodied_ai.gym.c9_writer import c9_image_keys, c9_vector, feature_dimensions, lerobot_features
 from oa_embodied_ai.gym import splits as s
 from oa_embodied_ai.gym.fake import FakeBackend
 from oa_embodied_ai.gym.gate import load_gate
@@ -256,6 +259,140 @@ def test_writes_report_episodes_and_manifest(sets, tmp_path):
     assert [r["scenario"] for r in rows] == [x.id for x in chosen]
     assert (rows[0]["valid"], rows[0]["success"], rows[0]["invalid"]) == ("False", "", f"scenario {broken}: diverged")
     assert (rows[1]["valid"], rows[1]["success"], rows[1]["clipped_actions"]) == ("True", "True", "0")
+
+
+# --- a trained policy, through C9's names and degrees ---
+
+
+def write_dataset(folder, backend, fps=None, features=None, dimensions="default", model_sha256=None):
+    """The metadata of a dataset the Gym would record on `backend` (no frames: the evaluator reads only the metadata)."""
+    folder = pathlib.Path(folder)
+    for name in (INFO, SOURCE_PROFILE, GYM_MANIFEST):
+        (folder / name).parent.mkdir(parents=True, exist_ok=True)
+    feats = features or {k: {**v, "shape": list(v["shape"])} for k, v in lerobot_features(backend.cameras).items()}
+    (folder / INFO).write_text(json.dumps({"codebase_version": "v3.0", "fps": fps or backend.layout.rate_hz, "features": feats}))
+    if dimensions is not None:
+        dims = feature_dimensions() if dimensions == "default" else dimensions
+        (folder / SOURCE_PROFILE).write_text(json.dumps({"id": "openamrobot-gym-sim-v1", "dimensions": dims}))
+    model = model_sha256 or backend.describe()["model_sha256"]
+    (folder / GYM_MANIFEST).write_text(json.dumps({"data_origin": "synthetic", "scene": {"model_sha256": model},
+                                                   "embodied_ai_commit": "abc"}))
+    return read_dataset(folder)
+
+
+class C9Scripted:
+    """The Scripted policy's moves, written as a policy trained on C9 data sees them: C9 names, degrees. Records what it got."""
+
+    def __init__(self):
+        self.frames = []
+
+    def reset(self, seed):
+        self.t = 0
+
+    def act(self, frame):
+        self.frames.append(frame)
+        self.t += 1
+        names = [d["name"] for d in feature_dimensions()["action"]]
+        target = dict(zip(names, np.asarray(frame["observation.state"], dtype=np.float64)))
+        target["right_joint_4.pos"] = np.degrees(1.5)
+        if self.t > 20:
+            target["right_gripper.pos"] = 0.0
+        if self.t > 40:
+            target["right_joint_2.pos"] = np.degrees(1.5)
+        return np.array([target[n] for n in names], dtype=np.float32)
+
+
+def test_a_trained_policy_acts_through_c9_names_and_degrees(sets, tmp_path):
+    from oa_embodied_ai.evaluation.trained_policy import C9Policy
+    task, test_set, _ = sets
+    backend = FakeBackend(task=task)
+    trained = write_dataset(tmp_path / "ds", backend)
+    actor = C9Scripted()
+    report = run(backend, lambda: C9Policy(actor, backend.layout, backend.cameras, task.instruction), task, test_set,
+                 scenarios=test_set.scenarios[:2], trained_on=trained)
+    assert report.summary()["successes"] == 2
+    # The fake's toy physics also succeeds with targets clipped at the limits, so check the action itself: C9 degrees in, radians
+    # in the robot's order out, every other joint held where it is.
+    policy = C9Policy(C9Scripted(), backend.layout, backend.cameras, task.instruction)
+    observation = backend.reset(test_set.scenarios[0])
+    policy.reset(0)
+    action = policy.act(observation)
+    joint4 = backend.layout.names.index("openarm_right_joint4")
+    assert action[joint4] == pytest.approx(1.5, abs=1e-6)
+    others = [i for i in range(backend.layout.dim) if i != joint4]
+    assert np.allclose(action[others], np.asarray(observation.state)[others], atol=1e-6)
+    frame = actor.frames[0]
+    assert set(frame) == set(c9_image_keys(backend.cameras)) | {"observation.state", "task"} and frame["task"] == task.instruction
+    assert all(frame[k].dtype == np.uint8 and frame[k].shape == (8, 8, 3) for k in c9_image_keys(backend.cameras))
+    manifest = report.manifest
+    assert manifest["policy"]["rate_hz"] == backend.layout.rate_hz
+    assert manifest["trained_on"]["same_model_as_backend"] is True and manifest["trained_on"]["info_sha256"].startswith("sha256:")
+
+
+def _renamed(features, old, new):
+    return {(new if k == old else k): v for k, v in features.items()}
+
+
+@pytest.mark.parametrize("change, message", [
+    ("camera", "observation.images.head: not in the dataset"),
+    ("order", "observation.state: names"),
+    ("shape", "observation.images.base: shape"),
+    ("units", "names and units"),
+    ("no_units", "units: not recorded"),
+    ("rate", "rate: the dataset is at 15"),
+    ("extra", "policy features this backend does not give"),
+])
+def test_refuses_a_dataset_whose_features_differ_before_running(sets, tmp_path, change, message):
+    task, test_set, _ = sets
+    backend = FakeBackend(task=task)
+    features = {k: {**v, "shape": list(v["shape"])} for k, v in lerobot_features(backend.cameras).items()}
+    kwargs = {}
+    if change == "camera":
+        kwargs["features"] = _renamed(features, "observation.images.head", "observation.images.top")
+    elif change == "order":
+        names = list(features["observation.state"]["names"])
+        names[0], names[1] = names[1], names[0]
+        features["observation.state"] = {**features["observation.state"], "names": names}
+        kwargs["features"] = features
+    elif change == "shape":
+        features["observation.images.base"] = {**features["observation.images.base"], "shape": [480, 640, 3]}
+        kwargs["features"] = features
+    elif change == "units":
+        dims = feature_dimensions()
+        dims["action"] = [{**d, "unit": "radian"} for d in dims["action"]]
+        kwargs["dimensions"] = dims
+    elif change == "no_units":
+        kwargs["dimensions"] = None
+    elif change == "rate":
+        kwargs["fps"] = 15
+    elif change == "extra":
+        features["observation.environment_state"] = {"dtype": "float32", "shape": [7], "names": None}
+        kwargs["features"] = features
+    trained = write_dataset(tmp_path / "ds", backend, **kwargs)
+    with pytest.raises(ValueError, match=message.replace(".", r"\.")):
+        check_trained_on(trained, backend.layout, backend.cameras)
+    stepped = []
+    backend.step = lambda action: stepped.append(action)
+    with pytest.raises(ValueError):
+        run(backend, lambda: Scripted(backend.layout), task, test_set, scenarios=test_set.scenarios[:1], trained_on=trained)
+    assert stepped == []
+
+
+def test_a_policy_from_another_model_runs_and_says_so(sets, tmp_path):
+    task, test_set, _ = sets
+    backend = FakeBackend(task=task)
+    trained = write_dataset(tmp_path / "ds", backend, model_sha256="0" * 64)
+    report = run(backend, lambda: Scripted(backend.layout), task, test_set, scenarios=test_set.scenarios[:1], trained_on=trained)
+    assert report.manifest["trained_on"]["same_model_as_backend"] is False
+
+
+def test_gym_action_inverts_c9_vector(sets):
+    task, _, _ = sets
+    layout = FakeBackend(task=task).layout
+    radians = np.random.default_rng(0).uniform(-1.5, 1.5, layout.dim)
+    assert np.allclose(gym_action(c9_vector(radians, layout), layout), radians, atol=1e-6)
+    with pytest.raises(ValueError, match="returned 15 values"):
+        gym_action(np.zeros(15), layout)
 
 
 def test_evaluation_imports_no_simulator_or_learning_framework():

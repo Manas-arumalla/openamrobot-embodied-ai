@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence
 
 from oa_embodied_ai.evaluation.gate import Verdict, judge
+from oa_embodied_ai.evaluation.trained_policy import TrainedOn, check_trained_on
 from oa_embodied_ai.gym.gate import Gate
 from oa_embodied_ai.gym.interfaces import Backend, Policy, SimulationError
 from oa_embodied_ai.gym.manifest import build_manifest, load_scene
@@ -103,7 +104,8 @@ class Report:
 def evaluate(backend: Backend, make_policy: Callable[[], Policy], scenario_set: ScenarioSet, task: TaskSpec, layout: JointLayout,
              gate: Gate, label: str, policy_settings: Optional[Mapping[str, Any]] = None,
              extra_stand_ins: Sequence[str] = (), scenarios: Optional[Sequence] = None,
-             on_episode: Optional[Callable[[EpisodeRow], None]] = None, policy_rate_hz: Optional[float] = None) -> Report:
+             on_episode: Optional[Callable[[EpisodeRow], None]] = None, policy_rate_hz: Optional[float] = None,
+             trained_on: Optional[TrainedOn] = None) -> Report:
     """Run one episode per scenario, in file order, and judge them against `gate`.
 
     `make_policy` is called once per episode, so no state can carry over; if loading is costly it may return the same object, whose
@@ -114,11 +116,16 @@ def evaluate(backend: Backend, make_policy: Callable[[], Policy], scenario_set: 
 
     Refused before any episode runs (ValueError): a scenario set of another task or made in another scene than `task.scene`, and a
     `policy_rate_hz` (the rate the policy was trained at, e.g. `fps` in a LeRobot dataset's `info.json`) other than `layout.rate_hz`:
-    the policy would act at a rate it never saw.
+    the policy would act at a rate it never saw. A trained policy passes `trained_on`, its dataset: refused if its camera keys or image
+    shapes, joint names and order, units or rate differ from this backend's (`trained_policy.check_trained_on`); its rate is then
+    the policy's rate, and the dataset and the model it was recorded on go into the manifest.
     The backend's describe() goes into the manifest and to `judge`, which gives INCOMPLETE if it doesn't say which robot and scene ran.
     """
     if scenario_set.task != task.name:
         raise ValueError(f"scenario set {scenario_set.name} is for task {scenario_set.task!r}, not {task.name!r}")
+    if trained_on is not None:
+        check_trained_on(trained_on, layout, backend.cameras)
+        policy_rate_hz = trained_on.info["fps"] if policy_rate_hz is None else policy_rate_hz
     if policy_rate_hz is not None and float(policy_rate_hz) != float(layout.rate_hz):
         raise ValueError(f"the policy was trained at {policy_rate_hz} Hz, the backend steps at {layout.rate_hz} Hz")
     chosen = list(scenario_set.scenarios if scenarios is None else scenarios)
@@ -134,6 +141,12 @@ def evaluate(backend: Backend, make_policy: Callable[[], Policy], scenario_set: 
                               scenario_sets=[scenario_set], backend_info=backend_info, extra_stand_ins=list(extra_stand_ins))
     manifest.update(policy={"label": label, "settings": dict(policy_settings or {}), "rate_hz": policy_rate_hz}, policy_seed=0,
                     scenarios_run=len(chosen))
+    if trained_on is not None:
+        summary = trained_on.summary()
+        # A policy trained on one model and run on another is allowed (that is a result too), but the report says so.
+        summary["same_model_as_backend"] = (None if summary["model_sha256"] is None
+                                            else summary["model_sha256"] == backend_info.get("model_sha256"))
+        manifest["trained_on"] = summary
     rows = []
     for scenario in chosen:
         row = EpisodeRow(scenario.id, scenario.seed)

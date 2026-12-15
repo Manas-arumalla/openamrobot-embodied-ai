@@ -10,7 +10,8 @@ Gym's own checks (`gym/task.py`), and gives the gate verdict.
 
 | Module | Content |
 |---|---|
-| `closed_loop.py` | `evaluate(backend, make_policy, scenario_set, task, layout, gate, label, policy_rate_hz=None)` returns a `Report`; `Report.write(folder)` writes `report.json` and `episodes.csv` |
+| `closed_loop.py` | `evaluate(backend, make_policy, scenario_set, task, layout, gate, label, policy_rate_hz=None, trained_on=None)` returns a `Report`; `Report.write(folder)` writes `report.json` and `episodes.csv` |
+| `trained_policy.py` | A policy trained on a C9 dataset, in the Gym: `read_dataset(path)` and `check_trained_on` (the dataset against the backend), `C9Policy` (a `Policy` around a `C9Actor`), `gym_action` (C9 degrees back to the layout's radians) |
 | `gate.py` | `judge`: PASS, FAIL or INCOMPLETE against the task's gate (`gym/config/tasks/<name>/gate.yaml`, read by `gym.gate.load_gate`), and `wilson_interval` for the success rate |
 
 - **One episode per scenario, in file order**, through `gym.rollout.run_episode`. `make_policy` is called once per episode.
@@ -24,16 +25,26 @@ Gym's own checks (`gym/task.py`), and gives the gate verdict.
   ran (`expansion_sha256`, `model_sha256`, `upperbody_sw.commit`; the same check as `gym.conformance.check_backend`). Val and
   partial runs are always INCOMPLETE.
 - **Refused before any episode runs:** a scenario set of another task, or made in another scene than the task's, and a policy
-  trained at another rate than the backend steps at (`policy_rate_hz`, e.g. `fps` in a LeRobot dataset's `info.json`).
+  trained at another rate than the backend steps at (`policy_rate_hz`, e.g. `fps` in a LeRobot dataset's `info.json`). With
+  `trained_on` (the policy's dataset), also a dataset whose policy features differ from what this backend records
+  (`gym/c9_writer.py`): image keys and shapes, joint names and order, units (from the C9 source profile; a dataset without one is
+  refused), rate, or a feature this backend does not give. The error lists every difference.
+- **A policy trained on another model** (the dataset's `model_sha256` is not the backend's) runs; the manifest's `trained_on` says
+  which dataset, its `info.json` hash and `same_model_as_backend`.
 - **No simulator or learning framework is imported here.** The backend and the policy are passed in. The evaluator renders whatever
   the backend renders, because ACT uses images.
 - **Imports go one way:** `training` -> `evaluation` -> `gym`. The gym never imports this package.
 - **Run it:** `tools/evaluate.py --task NAME --policy expert|hold --split val|test --out DIR` (needs MuJoCo; the task defaults to
-  `grocery-pick-lift`). Build and debug on val; the test
-  set is run once per policy, at the end, and needs `--final`.
+  `grocery-pick-lift`). Build and debug on val; the test set is run once per policy, at the end, and needs `--final`.
+  `--backend MODULE:CLASS` with `--backend-arg NAME=JSON` runs on another backend (default the temporary one).
 
-A trained policy (the ACT checkpoint) is wrapped as a `Policy` in `training/`, not here: temporal ensembling, units and the
-checkpoint's settings belong to it. It then calls `evaluate` like any other policy.
+**A trained policy** plugs in by its loader: `--policy MODULE:FACTORY --policy-arg NAME=JSON ... --trained-on DATASET`. The loader
+returns a `C9Actor`: `reset(seed)` and `act(frame)`, where `frame` holds the C9 image keys (uint8 height x width x 3), `observation.state`
+(16 values, C9 order, degrees) and `task`, and the action is 16 values in C9 order, in degrees, as its dataset stores them.
+`C9Policy` does the mapping to and from the Gym's names and radians, so the loader holds only what belongs to the checkpoint:
+image preprocessing, normalization, action chunks or temporal ensembling. Its `settings` attribute (checkpoint and hash, chunk
+execution) goes into the manifest. As LeRobot does: a policy's features come from its dataset's `info.json`, and the environment's
+observation is mapped to them before the policy sees it. The loader lives with the training code (`training/`), not here.
 
 ## Planned
 
