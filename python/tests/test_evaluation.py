@@ -5,6 +5,7 @@ import csv
 import functools
 import json
 import pathlib
+import re
 from dataclasses import replace
 
 import numpy as np
@@ -14,7 +15,7 @@ from oa_embodied_ai.evaluation import gate as g
 from oa_embodied_ai.evaluation.closed_loop import evaluate
 from oa_embodied_ai.evaluation.gate import wilson_interval
 from oa_embodied_ai.evaluation.trained_policy import (GYM_MANIFEST, INFO, SOURCE_PROFILE, check_trained_on, gym_action,
-                                                     read_dataset)
+                                                     read_dataset, split_problems)
 from oa_embodied_ai.gym.c9_writer import c9_image_keys, c9_vector, feature_dimensions, lerobot_features
 from oa_embodied_ai.gym import splits as s
 from oa_embodied_ai.gym.fake import FakeBackend
@@ -264,7 +265,10 @@ def test_writes_report_episodes_and_manifest(sets, tmp_path):
 # --- a trained policy, through C9's names and degrees ---
 
 
-def write_dataset(folder, backend, fps=None, features=None, dimensions="default", model_sha256=None):
+TRAIN_SET = [{"name": "grocery-pick-lift-train-v2", "split": "train", "count": 10}]
+
+
+def write_dataset(folder, backend, fps=None, features=None, dimensions="default", model_sha256=None, scenarios=TRAIN_SET):
     """The metadata of a dataset the Gym would record on `backend` (no frames: the evaluator reads only the metadata)."""
     folder = pathlib.Path(folder)
     for name in (INFO, SOURCE_PROFILE, GYM_MANIFEST):
@@ -275,8 +279,10 @@ def write_dataset(folder, backend, fps=None, features=None, dimensions="default"
         dims = feature_dimensions() if dimensions == "default" else dimensions
         (folder / SOURCE_PROFILE).write_text(json.dumps({"id": "openamrobot-gym-sim-v1", "dimensions": dims}))
     model = model_sha256 or backend.describe()["model_sha256"]
-    (folder / GYM_MANIFEST).write_text(json.dumps({"data_origin": "synthetic", "scene": {"model_sha256": model},
-                                                   "embodied_ai_commit": "abc"}))
+    manifest = {"data_origin": "synthetic", "scene": {"model_sha256": model}, "embodied_ai_commit": "abc"}
+    if scenarios is not None:
+        manifest["scenarios"] = scenarios
+    (folder / GYM_MANIFEST).write_text(json.dumps(manifest))
     return read_dataset(folder)
 
 
@@ -384,6 +390,31 @@ def test_a_policy_from_another_model_runs_and_says_so(sets, tmp_path):
     trained = write_dataset(tmp_path / "ds", backend, model_sha256="0" * 64)
     report = run(backend, lambda: Scripted(backend.layout), task, test_set, scenarios=test_set.scenarios[:1], trained_on=trained)
     assert report.manifest["trained_on"]["same_model_as_backend"] is False
+
+
+@pytest.mark.parametrize("scenarios, message", [
+    ([{"name": "x-test", "split": "test"}], "recorded on 'test' scenarios (x-test)"),
+    (TRAIN_SET + [{"name": "x-test", "split": "test"}], "recorded on 'test' scenarios (x-test)"),
+    (None, "split of each scenario set is not recorded"),
+    ([{"name": "x"}], "split of each scenario set is not recorded"),
+])
+def test_refuses_a_dataset_recorded_on_the_split_evaluated(sets, tmp_path, scenarios, message):
+    task, test_set, _ = sets
+    backend = FakeBackend(task=task)
+    trained = write_dataset(tmp_path / "ds", backend, scenarios=scenarios)
+    stepped = []
+    backend.step = lambda action: stepped.append(action)
+    with pytest.raises(ValueError, match=re.escape(message)):
+        run(backend, lambda: Scripted(backend.layout), task, test_set, scenarios=test_set.scenarios[:1], trained_on=trained)
+    assert stepped == []
+
+
+def test_split_check_passes_held_out_and_non_gym_datasets(sets, tmp_path):
+    task, test_set, val_set = sets
+    backend = FakeBackend(task=task)
+    trained = write_dataset(tmp_path / "ds", backend)
+    assert split_problems(trained, test_set.split) == [] and split_problems(trained, val_set.split) == []
+    assert split_problems(replace(trained, gym_manifest=None), test_set.split) == []   # not recorded in the Gym
 
 
 def test_gym_action_inverts_c9_vector(sets):

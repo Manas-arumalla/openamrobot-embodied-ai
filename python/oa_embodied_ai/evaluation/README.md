@@ -28,7 +28,9 @@ Gym's own checks (`gym/task.py`), and gives the gate verdict.
   trained at another rate than the backend steps at (`policy_rate_hz`, e.g. `fps` in a LeRobot dataset's `info.json`). With
   `trained_on` (the policy's dataset), also a dataset whose policy features differ from what this backend records
   (`gym/c9_writer.py`): image keys and shapes, joint names and order, units (from the C9 source profile; a dataset without one is
-  refused), rate, or a feature this backend does not give. The error lists every difference.
+  refused), rate, or a feature this backend does not give. Also a dataset recorded on the split being evaluated: a dataset the
+  Gym recorded lists its scenario sets and their splits in `meta/openamrobot/gym_manifest.json`, and the splits' seeds are
+  disjoint (`gym/splits.py`); one that does not record the splits is refused. The error lists every difference.
 - **A policy trained on another model** (the dataset's `model_sha256` is not the backend's) runs; the manifest's `trained_on` says
   which dataset, its `info.json` hash and `same_model_as_backend`.
 - **No simulator or learning framework is imported here.** The backend and the policy are passed in. The evaluator renders whatever
@@ -36,7 +38,8 @@ Gym's own checks (`gym/task.py`), and gives the gate verdict.
 - **Imports go one way:** `training` -> `evaluation` -> `gym`. The gym never imports this package.
 - **Run it:** `tools/evaluate.py --task NAME --policy expert|hold --split val|test --out DIR` (needs MuJoCo; the task defaults to
   `grocery-pick-lift`). Build and debug on val; the test set is run once per policy, at the end, and needs `--final`.
-  `--backend MODULE:CLASS` with `--backend-arg NAME=JSON` runs on another backend (default the temporary one).
+  `--backend MODULE:CLASS` with `--backend-arg NAME=JSON` runs on another backend (default the temporary one). The expert and
+  holding still run with rendering off on a backend that renders through `_render`, as `tools/expert_table.py` does.
 
 **A trained policy** plugs in by its loader: `--policy MODULE:FACTORY --policy-arg NAME=JSON ... --trained-on DATASET`. The loader
 returns a `C9Actor`: `reset(seed)` and `act(frame)`, where `frame` holds the C9 image keys (uint8 height x width x 3), `observation.state`

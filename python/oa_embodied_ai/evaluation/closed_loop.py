@@ -117,14 +117,15 @@ def evaluate(backend: Backend, make_policy: Callable[[], Policy], scenario_set: 
     Refused before any episode runs (ValueError): a scenario set of another task or made in another scene than `task.scene`, and a
     `policy_rate_hz` (the rate the policy was trained at, e.g. `fps` in a LeRobot dataset's `info.json`) other than `layout.rate_hz`:
     the policy would act at a rate it never saw. A trained policy passes `trained_on`, its dataset: refused if its camera keys or image
-    shapes, joint names and order, units or rate differ from this backend's (`trained_policy.check_trained_on`); its rate is then
+    shapes, joint names and order, units or rate differ from this backend's, or if it was recorded on the split being evaluated
+    (`trained_policy.check_trained_on`); its rate is then
     the policy's rate, and the dataset and the model it was recorded on go into the manifest.
     The backend's describe() goes into the manifest and to `judge`, which gives INCOMPLETE if it doesn't say which robot and scene ran.
     """
     if scenario_set.task != task.name:
         raise ValueError(f"scenario set {scenario_set.name} is for task {scenario_set.task!r}, not {task.name!r}")
     if trained_on is not None:
-        check_trained_on(trained_on, layout, backend.cameras)
+        check_trained_on(trained_on, layout, backend.cameras, scenario_set.split)
         policy_rate_hz = trained_on.info["fps"] if policy_rate_hz is None else policy_rate_hz
     if policy_rate_hz is not None and float(policy_rate_hz) != float(layout.rate_hz):
         raise ValueError(f"the policy was trained at {policy_rate_hz} Hz, the backend steps at {layout.rate_hz} Hz")

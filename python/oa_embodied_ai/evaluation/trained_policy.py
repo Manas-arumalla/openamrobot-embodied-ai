@@ -107,9 +107,25 @@ def trained_on_problems(trained: TrainedOn, layout: JointLayout, cameras: Camera
     return problems
 
 
-def check_trained_on(trained: TrainedOn, layout: JointLayout, cameras: CameraMap) -> None:
-    """Raises ValueError, listing every difference, if the policy's dataset does not match this backend."""
-    problems = trained_on_problems(trained, layout, cameras)
+def split_problems(trained: TrainedOn, split: str) -> List[str]:
+    """Why the policy may have seen the scenarios of `split`; empty if it cannot have. A dataset the Gym recorded lists its
+    scenario sets in its gym manifest, each with its split, and a split's seeds are disjoint from the others' (`gym.splits`).
+    A dataset without a gym manifest was not recorded in the Gym, so it holds none of the Gym's scenarios."""
+    if trained.gym_manifest is None:
+        return []
+    sets = trained.gym_manifest.get("scenarios")
+    if not sets or any(not isinstance(each, dict) or each.get("split") is None for each in sets):
+        return [f"scenarios: the split of each scenario set is not recorded in {GYM_MANIFEST}, so {split!r} cannot be shown "
+                f"to be held out"]
+    seen = [each.get("name") for each in sets if each["split"] == split]
+    return [f"scenarios: the dataset was recorded on {split!r} scenarios ({', '.join(map(str, seen))}): they are not held out"
+            ] if seen else []
+
+
+def check_trained_on(trained: TrainedOn, layout: JointLayout, cameras: CameraMap, split: Optional[str] = None) -> None:
+    """Raises ValueError, listing every difference, if the policy's dataset does not match this backend, or, given the split
+    to be evaluated, if the dataset was recorded on it."""
+    problems = trained_on_problems(trained, layout, cameras) + ([] if split is None else split_problems(trained, split))
     if problems:
         raise ValueError(f"policy trained on {trained.path} cannot run on this backend:\n  " + "\n  ".join(problems))
 

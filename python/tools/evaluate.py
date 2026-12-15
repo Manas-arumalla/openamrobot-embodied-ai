@@ -13,8 +13,8 @@ refused if that dataset's cameras, joints, units or rate differ from the backend
 Any Backend will do (--backend MODULE:CLASS, with --backend-arg NAME=JSON; default the temporary one), e.g. AG02's.
 
 Build and debug on val. The test set is run once per policy, at the end: it needs --final, runs all of it, and won't overwrite a
-report. The expert and holding still use no images, so on the temporary backend rendering is turned off for them; a trained policy
-gets every camera. Exits with 0 whatever the verdict: a FAIL is a result.
+report. The expert and holding still use no images, so on a backend that renders through `_render` (the temporary one, AG02's)
+rendering is turned off for them, as in tools/expert_table.py; a trained policy gets every camera. Exits with 0 whatever the verdict: a FAIL is a result.
 """
 
 import argparse
@@ -35,7 +35,7 @@ from oa_embodied_ai.gym.manifest import load_scene
 from oa_embodied_ai.gym.scenarios import load_scenarios, scenario_path
 from oa_embodied_ai.gym.spec import PICK_LIFT
 from oa_embodied_ai.gym.task import load_task
-from tools.expert_table import HoldStill, open_backend   # open_backend turns rendering off
+from tools.expert_table import HoldStill, open_backend   # open_backend turns rendering off, if it can
 from tools.record_expert import DEFAULT_BACKEND, make_backend
 
 SCRIPTED = ("expert", "hold")
@@ -105,9 +105,13 @@ def main(argv=None):
 
     task, gate = load_task(args.task), load_gate(args.task)
     scenario_set = load_scenarios(scenario_path(task.name, args.split), scene=load_scene(task.scene))   # refuses a set from another scene
-    rendering_off = scripted and args.backend is None and args.render is None and not backend_args
-    # Rendering off only for the scripted policies on the temporary backend: they use no images, which take most of the time.
-    backend = open_backend() if rendering_off else make_backend(args.backend or DEFAULT_BACKEND, args.render, backend_args)
+    if scripted and args.render is not None:
+        parser.error("--render is for a trained policy: the expert and holding still run with rendering off")
+    if scripted:   # they use no images, which take most of the time
+        backend = open_backend(args.backend or DEFAULT_BACKEND, backend_args)
+        images_rendered = not hasattr(backend, "_render")   # open_backend replaced it, if the backend has one
+    else:
+        backend, images_rendered = make_backend(args.backend or DEFAULT_BACKEND, args.render, backend_args), True
     trained = None if scripted else read_dataset(args.trained_on)
     make_policy, settings, stand_ins = policy_for(args.policy, backend, task, policy_args)
     scenarios = scenario_set.scenarios[:args.count]
@@ -120,7 +124,7 @@ def main(argv=None):
     label = args.label or args.policy
     report = evaluate(backend, make_policy, scenario_set, task, backend.layout, gate, label, policy_settings=settings,
                       extra_stand_ins=stand_ins, scenarios=scenarios, on_episode=progress, trained_on=trained)
-    report.manifest["images_rendered"] = not rendering_off
+    report.manifest["images_rendered"] = images_rendered
     report.manifest["render"] = args.render
     backend.close()
     report.write(args.out)
