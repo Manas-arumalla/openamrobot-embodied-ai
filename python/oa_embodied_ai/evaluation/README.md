@@ -38,6 +38,11 @@ Gym's own checks (`gym/task.py`), and gives the gate verdict.
 - **Imports go one way:** `training` -> `evaluation` -> `gym`. The gym never imports this package.
 - **Run it:** `tools/evaluate.py --task NAME --policy expert|hold --split val|test --out DIR` (needs MuJoCo; the task defaults to
   `grocery-pick-lift`). Build and debug on val; the test set is run once per policy, at the end, and needs `--final`.
+- **A test run leaves a trace from its start.** Before the first test episode the tool writes `<out>/started.json`: label, checkpoint
+  sha256 (none for the expert and holding still), scenario set, backend, commit, start time and command. The report's manifest
+  repeats it as `test_run_started`. The tool will not start a test run in a folder that has `report.json` or `started.json`, so a
+  run that stopped before its report cannot be started again there unnoticed. Post the command and the folder on the tracking
+  issue before a test run, because another `--out` is not caught.
   `--backend MODULE:CLASS` with `--backend-arg NAME=JSON` runs on another backend (default the temporary one). The expert and
   holding still run with rendering off on a backend that renders through `_render`, as `tools/expert_table.py` does.
 - **Videos:** `--videos N` (default 10, LeRobot's own evaluator's default for `max_episodes_rendered`) writes the first N
@@ -50,7 +55,8 @@ returns a `C9Actor`: `reset(seed)` and `act(frame)`, where `frame` holds the C9 
 (16 values, C9 order, degrees) and `task`, and the action is 16 values in C9 order, in degrees, as its dataset stores them.
 `C9Policy` does the mapping to and from the Gym's names and radians, so the loader holds only what belongs to the checkpoint:
 image preprocessing, normalization, action chunks or temporal ensembling. Its `settings` attribute (checkpoint and hash, chunk
-execution) goes into the manifest. As LeRobot does: a policy's features come from its dataset's `info.json`, and the environment's
+execution) goes into the manifest. For a test run, `settings` must give `checkpoint_sha256`, the checkpoint's sha256 as 64 lowercase
+hex digits (as `training/cli.py` writes it), with or without `sha256:`; without it the run is refused before any episode, so a test report always names the weights it tested. As LeRobot does: a policy's features come from its dataset's `info.json`, and the environment's
 observation is mapped to them before the policy sees it. The loader lives with the training code (`training/`), not here.
 
 ## Planned

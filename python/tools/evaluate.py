@@ -12,8 +12,11 @@ refused if that dataset's cameras, joints, units or rate differ from the backend
 
 Any Backend will do (--backend MODULE:CLASS, with --backend-arg NAME=JSON; default the temporary one), e.g. AG02's.
 
-Build and debug on val. The test set is run once per policy, at the end: it needs --final, runs all of it, and won't overwrite a
-report. The expert and holding still use no images, so on a backend that renders through `_render` (the temporary one, AG02's)
+Build and debug on val. The test set is run once per policy, at the end: it needs --final, runs all of it, and won't run in a folder
+that has a report or a start file. Before its first episode it writes the start file, <out>/started.json (label, checkpoint sha256,
+start time, commit), so a run that stops before its report still leaves a trace. With a trained policy the test run starts only if
+the loader's `settings` give the checkpoint's sha256 as `checkpoint_sha256`: 64 lowercase hex digits, as the training code
+writes it (training/cli.py), with or without a "sha256:" prefix. The expert and holding still use no images, so on a backend that renders through `_render` (the temporary one, AG02's)
 rendering is turned off for them, as in tools/expert_table.py; a trained policy gets every camera. Exits with 0 whatever the verdict: a FAIL is a result.
 
 --videos N (default 10) writes the first N episodes as video, one MP4 per camera, to <out>/videos/<scenario>/<camera>.mp4, as LeRobot's
@@ -25,9 +28,11 @@ import argparse
 import importlib
 import json
 import pathlib
+import re
 import sys
 import time
 from dataclasses import asdict
+from datetime import datetime, timezone
 
 import numpy as np
 
@@ -37,7 +42,7 @@ from oa_embodied_ai.gym.backends.mujoco_temp import RENDER_MODES
 from oa_embodied_ai.gym.backends.mujoco_ik import MujocoIk
 from oa_embodied_ai.gym.expert import ScriptedExpert, load_expert_config
 from oa_embodied_ai.gym.gate import load_gate
-from oa_embodied_ai.gym.manifest import load_scene
+from oa_embodied_ai.gym.manifest import embodied_ai_commit, load_scene
 from oa_embodied_ai.gym.scenarios import load_scenarios, scenario_path
 from oa_embodied_ai.gym.spec import PICK_LIFT
 from oa_embodied_ai.gym.task import load_task
@@ -46,6 +51,8 @@ from tools.record_expert import DEFAULT_BACKEND, make_backend
 
 SCRIPTED = ("expert", "hold")
 VIDEOS = 10   # LeRobot 0.6.1's default number of rendered evaluation episodes (scripts/lerobot_eval.py, max_episodes_rendered)
+STARTED = "started.json"   # written before a test run's first episode
+CHECKPOINT_SHA256 = "checkpoint_sha256"   # the key in a loader's settings that names the weights; the training code's name for it
 
 
 class VideoEpisodes:
@@ -129,6 +136,21 @@ def policy_for(name, backend, task, arguments=None):
     return lambda: C9Policy(actor, backend.layout, backend.cameras, task.instruction), settings, []
 
 
+def checkpoint_sha256(settings):
+    """The checkpoint's sha256 in a loader's settings: 64 lowercase hex digits (hashlib's hexdigest, as training/cli.py writes it),
+    with or without a "sha256:" prefix. None if it is missing or not in that form."""
+    value = settings.get(CHECKPOINT_SHA256)
+    return value if isinstance(value, str) and re.fullmatch(r"(sha256:)?[0-9a-f]{64}", value) else None
+
+
+def start_test_run(out, record):
+    """Write the start file before the first test episode. It is created, never replaced: if one is there, this raises."""
+    out.mkdir(parents=True, exist_ok=True)
+    with open(out / STARTED, "x") as file:
+        json.dump(record, file, indent=2)
+        file.write("\n")
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--task", default=PICK_LIFT, help=f"the task, by its folder name under gym/config/tasks (default {PICK_LIFT})")
@@ -154,6 +176,8 @@ def main(argv=None):
             parser.error("--count is for val only: the gate needs every test scenario")
         if (args.out / "report.json").exists():
             parser.error(f"{args.out / 'report.json'} exists: the test set is run once; ask before running it again")
+        if (args.out / STARTED).exists():
+            parser.error(f"{args.out / STARTED} exists: a test run started here; the test set is run once; ask before running it again")
     if args.count is not None and args.count < 1:
         parser.error("--count must be at least 1")
     if args.videos < 0:
@@ -179,6 +203,12 @@ def main(argv=None):
         backend, images_rendered = make_backend(args.backend or DEFAULT_BACKEND, args.render, backend_args), True
     trained = None if scripted else read_dataset(args.trained_on)
     make_policy, settings, stand_ins = policy_for(args.policy, backend, task, policy_args)
+    weights = None if scripted else checkpoint_sha256(settings)
+    if args.split == "test" and not scripted and weights is None:
+        backend.close()
+        parser.error(f"a test run with a trained policy needs its loader's settings to give {CHECKPOINT_SHA256!r} "
+                     f"(64 lowercase hex digits, with or without \"sha256:\"), so that the report names the weights it tested; got "
+                     f"{settings.get(CHECKPOINT_SHA256)!r}")
     scenarios = scenario_set.scenarios[:args.count]
     started = time.monotonic()
 
@@ -198,10 +228,20 @@ def main(argv=None):
         print(f"{row.scenario}: {result}  ({time.monotonic() - started:.0f} s)", file=sys.stderr, flush=True)
 
     label = args.label or args.policy
+    started_record = None
+    if args.split == "test":
+        started_record = {"label": label, "policy": args.policy, "checkpoint_sha256": weights,
+                          "scenario_set": scenario_set.name,
+                          "scenarios": len(scenarios), "backend": args.backend or DEFAULT_BACKEND,
+                          "embodied_ai_commit": embodied_ai_commit(),
+                          "started_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                          "command": list(sys.argv[1:] if argv is None else argv)}
+        start_test_run(args.out, started_record)
     report = evaluate(backend, make_policy, scenario_set, task, backend.layout, gate, label, policy_settings=settings,
                       extra_stand_ins=stand_ins, scenarios=scenarios, on_episode=progress, trained_on=trained,
                       on_step_for=None if videos is None else videos.on_step_for)
     report.manifest["images_rendered"] = images_rendered
+    report.manifest["test_run_started"] = started_record
     report.manifest["render"] = args.render
     report.manifest["videos"] = None if videos is None else {
         "episodes": videos.written, "fps": backend.layout.rate_hz, "encoder": "libx264, yuv420p (as lerobot.utils.io_utils.write_video)",

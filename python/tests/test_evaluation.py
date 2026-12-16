@@ -24,7 +24,7 @@ from oa_embodied_ai.gym.interfaces import SimulationError
 from oa_embodied_ai.gym.scenarios import load_scenarios, scenario_path
 from oa_embodied_ai.gym.spec import PICK_LIFT, RobotModelMissing
 from oa_embodied_ai.gym.task import MISSED_GRASP, PROHIBITED_COLLISION, load_task
-from _robot import robot_missing
+from _robot import TRACKING, robot_missing
 
 
 def test_wilson_interval_known_values():
@@ -446,8 +446,11 @@ def test_on_step_for_sees_every_observation_of_the_episodes_it_asks_for(sets):
 
 
 def _evaluate_tool(monkeypatch):
-    pytest.importorskip("mujoco")
-    pytest.importorskip("av")
+    try:
+        import mujoco  # noqa: F401   (tools/evaluate.py imports the MuJoCo IK)
+    except ImportError:
+        robot_missing("MuJoCo is not installed (the `mujoco` extra)")
+    pytest.importorskip("av", reason=f"PyAV comes with the `lerobot` extra; CI without it is tracked in {TRACKING}")
     root = pathlib.Path(__file__).resolve().parents[1]
     monkeypatch.syspath_prepend(str(root))
     import importlib
@@ -492,6 +495,104 @@ def test_a_video_episode_without_images_is_an_error(sets, tmp_path, monkeypatch)
                         time_s=0.0)
     with pytest.raises(RuntimeError, match="did not render"):
         keep(blank, np.zeros(len(backend.layout.names)))
+
+
+SHA = "sha256:" + "ab" * 32
+LOADER = """
+class Actor:
+    def __init__(self, settings):
+        self.settings = settings
+    def reset(self, seed):
+        pass
+    def act(self, frame):
+        raise AssertionError("no episode runs in these tests")
+
+def load(**settings):
+    return Actor(settings)
+"""
+
+
+class _Stopped(Exception):
+    pass
+
+
+def _test_run(sets, tmp_path, monkeypatch, policy_args=()):
+    """tools/evaluate.py main() on the test split with FakeBackend; evaluate() is replaced by a stub that records whether the start
+    file was there when the first episode would have run, then stops."""
+    tool = _evaluate_tool(monkeypatch)
+    task = sets[0]
+    (tmp_path / "test_loader.py").write_text(LOADER)
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.setattr(tool, "make_backend", lambda spec, render, arguments: FakeBackend(task=task))
+    monkeypatch.setattr(tool, "open_backend", lambda spec, arguments: FakeBackend(task=task))
+    monkeypatch.setattr(tool, "read_dataset", lambda path: None)
+    calls = []
+
+    def stub(*args, **kwargs):
+        calls.append((tmp_path / "out" / tool.STARTED).exists())
+        raise _Stopped
+
+    monkeypatch.setattr(tool, "evaluate", stub)
+
+    def main(policy="test_loader:load"):
+        argv = ["--policy", policy, "--split", "test", "--final", "--out", str(tmp_path / "out"), "--videos", "0"]
+        if policy not in tool.SCRIPTED:
+            argv += ["--trained-on", str(tmp_path / "ds"), *[a for item in policy_args for a in ("--policy-arg", item)]]
+        return tool.main(argv)
+
+    return tool, main, calls
+
+
+@pytest.mark.parametrize("policy_args, got", [
+    ((), "None"),
+    (('checkpoint_sha256="ab"',), "'ab'"),
+    ((f'checkpoint_sha256="{SHA.upper()}"',), repr(SHA.upper())),
+    ((f'checkpoint_sha256="{SHA[:-2]}"',), repr(SHA[:-2])),   # 62 hex digits
+])
+def test_a_test_run_refuses_a_trained_policy_without_its_checkpoint_sha256(sets, tmp_path, monkeypatch, capsys, policy_args, got):
+    tool, main, calls = _test_run(sets, tmp_path, monkeypatch, policy_args)
+    with pytest.raises(SystemExit) as error:
+        main()
+    err = capsys.readouterr().err
+    assert error.value.code == 2 and "checkpoint_sha256" in err and f"got {got}" in err
+    assert calls == [] and not (tmp_path / "out" / tool.STARTED).exists()   # refused before any episode, and no start file
+
+
+@pytest.mark.parametrize("sha", [SHA, SHA.removeprefix("sha256:")])   # the training code writes the bare hexdigest
+def test_a_test_run_writes_its_start_file_before_the_first_episode(sets, tmp_path, monkeypatch, sha):
+    tool, main, calls = _test_run(sets, tmp_path, monkeypatch, (f'checkpoint_sha256="{sha}"',))
+    with pytest.raises(_Stopped):
+        main()
+    assert calls == [True]
+    started = json.loads((tmp_path / "out" / tool.STARTED).read_text())
+    assert started["checkpoint_sha256"] == sha and started["label"] == "test_loader:load" and started["scenarios"] == 100
+    assert started["scenario_set"] == sets[1].name and started["started_at"].endswith("+00:00")
+    assert started["embodied_ai_commit"] and "--final" in started["command"]
+
+
+def test_a_test_run_that_started_is_not_run_again_in_the_same_folder(sets, tmp_path, monkeypatch, capsys):
+    tool, main, calls = _test_run(sets, tmp_path, monkeypatch, (f'checkpoint_sha256="{SHA}"',))
+    with pytest.raises(_Stopped):
+        main()   # a run that stops before its report
+    with pytest.raises(SystemExit) as error:
+        main()
+    assert error.value.code == 2 and "a test run started here" in capsys.readouterr().err
+    assert calls == [True]   # the second run never reached an episode
+
+
+def test_the_expert_and_holding_still_need_no_checkpoint_but_write_the_start_file(sets, tmp_path, monkeypatch):
+    tool, main, calls = _test_run(sets, tmp_path, monkeypatch)
+    with pytest.raises(_Stopped):
+        main("hold")
+    assert calls == [True] and json.loads((tmp_path / "out" / tool.STARTED).read_text())["checkpoint_sha256"] is None
+
+
+def test_the_start_file_is_created_never_replaced(tmp_path, monkeypatch):
+    tool = _evaluate_tool(monkeypatch)
+    tool.start_test_run(tmp_path / "out", {"label": "first"})
+    with pytest.raises(FileExistsError):
+        tool.start_test_run(tmp_path / "out", {"label": "second"})
+    assert json.loads((tmp_path / "out" / tool.STARTED).read_text()) == {"label": "first"}
 
 
 def test_evaluation_imports_no_simulator_or_learning_framework():
