@@ -13,13 +13,15 @@ import pathlib
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence
 
+import numpy as np
+
 from oa_embodied_ai.evaluation.gate import Verdict, judge
 from oa_embodied_ai.evaluation.trained_policy import TrainedOn, check_trained_on
 from oa_embodied_ai.gym.gate import Gate
-from oa_embodied_ai.gym.interfaces import Backend, Policy, SimulationError
+from oa_embodied_ai.gym.interfaces import Backend, Observation, Policy, SimulationError
 from oa_embodied_ai.gym.manifest import build_manifest, load_scene
 from oa_embodied_ai.gym.rollout import run_episode
-from oa_embodied_ai.gym.scenarios import ScenarioSet
+from oa_embodied_ai.gym.scenarios import Scenario, ScenarioSet
 from oa_embodied_ai.gym.spec import JointLayout
 from oa_embodied_ai.gym.splits import TEST, VAL
 from oa_embodied_ai.gym.task import EpisodeOutcome, TaskSpec, evaluate_episode
@@ -105,7 +107,8 @@ def evaluate(backend: Backend, make_policy: Callable[[], Policy], scenario_set: 
              gate: Gate, label: str, policy_settings: Optional[Mapping[str, Any]] = None,
              extra_stand_ins: Sequence[str] = (), scenarios: Optional[Sequence] = None,
              on_episode: Optional[Callable[[EpisodeRow], None]] = None, policy_rate_hz: Optional[float] = None,
-             trained_on: Optional[TrainedOn] = None) -> Report:
+             trained_on: Optional[TrainedOn] = None,
+             on_step_for: Optional[Callable[[Scenario], Optional[Callable[[Observation, np.ndarray], None]]]] = None) -> Report:
     """Run one episode per scenario, in file order, and judge them against `gate`.
 
     `make_policy` is called once per episode, so no state can carry over; if loading is costly it may return the same object, whose
@@ -121,6 +124,8 @@ def evaluate(backend: Backend, make_policy: Callable[[], Policy], scenario_set: 
     (`trained_policy.check_trained_on`); its rate is then
     the policy's rate, and the dataset and the model it was recorded on go into the manifest.
     The backend's describe() goes into the manifest and to `judge`, which gives INCOMPLETE if it doesn't say which robot and scene ran.
+    `on_step_for(scenario)`, called before each episode, may return a function that sees every observation the policy acts on, with
+    the action chosen for it (`rollout.run_episode`'s `on_step`); tools/evaluate.py uses it to keep the frames of the video episodes.
     """
     if scenario_set.task != task.name:
         raise ValueError(f"scenario set {scenario_set.name} is for task {scenario_set.task!r}, not {task.name!r}")
@@ -152,7 +157,8 @@ def evaluate(backend: Backend, make_policy: Callable[[], Policy], scenario_set: 
     for scenario in chosen:
         row = EpisodeRow(scenario.id, scenario.seed)
         try:
-            records = run_episode(backend, make_policy(), scenario, task).records
+            on_step = None if on_step_for is None else on_step_for(scenario)
+            records = run_episode(backend, make_policy(), scenario, task, on_step=on_step).records
             row.outcome = evaluate_episode(records, layout, task, scenario)
         except SimulationError as error:
             row.invalid = str(error) or type(error).__name__

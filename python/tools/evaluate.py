@@ -15,6 +15,10 @@ Any Backend will do (--backend MODULE:CLASS, with --backend-arg NAME=JSON; defau
 Build and debug on val. The test set is run once per policy, at the end: it needs --final, runs all of it, and won't overwrite a
 report. The expert and holding still use no images, so on a backend that renders through `_render` (the temporary one, AG02's)
 rendering is turned off for them, as in tools/expert_table.py; a trained policy gets every camera. Exits with 0 whatever the verdict: a FAIL is a result.
+
+--videos N (default 10) writes the first N episodes as video, one MP4 per camera, to <out>/videos/<scenario>/<camera>.mp4, as LeRobot's
+own evaluator does (scripts/lerobot_eval.py renders its first `max_episodes_rendered` episodes, 10 by default). For the expert and
+holding still, rendering is turned on for those episodes only. Needs PyAV (`av`, which the `lerobot` extra installs).
 """
 
 import argparse
@@ -24,6 +28,8 @@ import pathlib
 import sys
 import time
 from dataclasses import asdict
+
+import numpy as np
 
 from oa_embodied_ai.evaluation.closed_loop import evaluate
 from oa_embodied_ai.evaluation.trained_policy import C9Policy, read_dataset
@@ -39,6 +45,61 @@ from tools.expert_table import HoldStill, open_backend   # open_backend turns re
 from tools.record_expert import DEFAULT_BACKEND, make_backend
 
 SCRIPTED = ("expert", "hold")
+VIDEOS = 10   # LeRobot 0.6.1's default number of rendered evaluation episodes (scripts/lerobot_eval.py, max_episodes_rendered)
+
+
+class VideoEpisodes:
+    """The first `count` episodes as video: each camera's frames are encoded as they come, one MP4 per camera, so no episode is held in
+    memory. The encoder settings are LeRobot's (`lerobot.utils.io_utils.write_video`: libx264, yuv420p, at the policy rate), so the
+    videos play like the recorded dataset's. The frames are the observations the policy acted on, as in a recorded dataset.
+    `rendering(on)`, if given, switches the backend's rendering, for a backend that runs with it off."""
+
+    def __init__(self, folder: pathlib.Path, count: int, fps: float, rendering=None):
+        import av   # only when videos are asked for
+        self.av, self.folder, self.remaining, self.fps, self.rendering = av, folder, count, fps, rendering
+        self.current, self.streams, self.written = None, {}, []
+
+    def on_step_for(self, scenario):
+        if self.remaining <= 0:
+            if self.rendering is not None:
+                self.rendering(False)
+            return None
+        self.remaining -= 1
+        if self.rendering is not None:
+            self.rendering(True)
+        self.current, self.frames = scenario.id, 0
+        return self._keep
+
+    def _keep(self, observation, action):
+        for key, image in observation.images.items():
+            if image is None:
+                raise RuntimeError(f"{self.current}: no image for {key}; the backend did not render")
+            image = np.asarray(image, dtype=np.uint8)
+            if key not in self.streams:
+                path = self.folder / "videos" / self.current / f"{key.rsplit('.', 1)[-1]}.mp4"
+                path.parent.mkdir(parents=True, exist_ok=True)
+                container = self.av.open(str(path), mode="w")
+                stream = container.add_stream("libx264", rate=round(self.fps))
+                stream.height, stream.width = image.shape[0] // 2 * 2, image.shape[1] // 2 * 2   # yuv420p needs even sizes
+                stream.pix_fmt = "yuv420p"
+                self.streams[key] = (container, stream, path)
+            container, stream, _ = self.streams[key]
+            frame = self.av.VideoFrame.from_ndarray(np.ascontiguousarray(image[:stream.height, :stream.width]), format="rgb24")
+            for packet in stream.encode(frame):
+                container.mux(packet)
+        self.frames += 1
+
+    def finish(self, row):
+        """Close the episode's videos once it has ended (also after a simulation error: the video shows what happened)."""
+        if self.current != row.scenario:
+            return
+        for container, stream, _ in self.streams.values():
+            for packet in stream.encode():
+                container.mux(packet)
+            container.close()
+        self.written.append({"scenario": row.scenario, "frames": self.frames,
+                             "files": sorted(str(path.relative_to(self.folder)) for _, _, path in self.streams.values())})
+        self.current, self.streams = None, {}
 
 
 def keyword_arguments(items, parser, flag):
@@ -82,6 +143,8 @@ def main(argv=None):
     parser.add_argument("--split", choices=("val", "test"), required=True)
     parser.add_argument("--out", type=pathlib.Path, required=True, help="folder for report.json and episodes.csv")
     parser.add_argument("--count", type=int, help="only the first COUNT val scenarios (a quick run; the verdict is INCOMPLETE)")
+    parser.add_argument("--videos", type=int, default=VIDEOS, metavar="N",
+                        help=f"write the first N episodes as video, one MP4 per camera (default {VIDEOS}, as LeRobot's evaluator; 0 for none)")
     parser.add_argument("--final", action="store_true", help="needed for --split test: this is the one run on the test set")
     args = parser.parse_args(argv)
     if args.split == "test":
@@ -93,6 +156,8 @@ def main(argv=None):
             parser.error(f"{args.out / 'report.json'} exists: the test set is run once; ask before running it again")
     if args.count is not None and args.count < 1:
         parser.error("--count must be at least 1")
+    if args.videos < 0:
+        parser.error("--videos must be 0 or more")
     scripted = args.policy in SCRIPTED
     if not scripted and ":" not in args.policy:
         parser.error(f"--policy must be one of {SCRIPTED} or MODULE:FACTORY, not {args.policy!r}")
@@ -117,15 +182,30 @@ def main(argv=None):
     scenarios = scenario_set.scenarios[:args.count]
     started = time.monotonic()
 
+    rendering = None
+    if scripted and not images_rendered:   # open_backend replaced the backend's _render with a no-op; the video episodes need it back
+        def rendering(on):
+            if on:
+                backend.__dict__.pop("_render", None)
+            else:
+                backend._render = lambda name, height, width: None
+    videos = VideoEpisodes(args.out, args.videos, backend.layout.rate_hz, rendering) if args.videos else None
+
     def progress(row):
+        if videos is not None:
+            videos.finish(row)
         result = "invalid" if row.outcome is None else ("success" if row.outcome.success else row.outcome.failure)
         print(f"{row.scenario}: {result}  ({time.monotonic() - started:.0f} s)", file=sys.stderr, flush=True)
 
     label = args.label or args.policy
     report = evaluate(backend, make_policy, scenario_set, task, backend.layout, gate, label, policy_settings=settings,
-                      extra_stand_ins=stand_ins, scenarios=scenarios, on_episode=progress, trained_on=trained)
+                      extra_stand_ins=stand_ins, scenarios=scenarios, on_episode=progress, trained_on=trained,
+                      on_step_for=None if videos is None else videos.on_step_for)
     report.manifest["images_rendered"] = images_rendered
     report.manifest["render"] = args.render
+    report.manifest["videos"] = None if videos is None else {
+        "episodes": videos.written, "fps": backend.layout.rate_hz, "encoder": "libx264, yuv420p (as lerobot.utils.io_utils.write_video)",
+        "rendered_for_videos_only": rendering is not None}
     backend.close()
     report.write(args.out)
     summary = report.summary()

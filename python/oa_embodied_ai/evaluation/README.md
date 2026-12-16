@@ -40,6 +40,10 @@ Gym's own checks (`gym/task.py`), and gives the gate verdict.
   `grocery-pick-lift`). Build and debug on val; the test set is run once per policy, at the end, and needs `--final`.
   `--backend MODULE:CLASS` with `--backend-arg NAME=JSON` runs on another backend (default the temporary one). The expert and
   holding still run with rendering off on a backend that renders through `_render`, as `tools/expert_table.py` does.
+- **Videos:** `--videos N` (default 10, LeRobot's own evaluator's default for `max_episodes_rendered`) writes the first N
+  episodes as one MP4 per camera, `<out>/videos/<scenario>/<camera>.mp4`, encoded as LeRobot writes video (libx264, yuv420p, at the
+  policy rate) as the frames come. For the expert and holding still, rendering is on for those episodes only; the manifest's
+  `videos` lists them. Needs PyAV (`av`, installed with the `lerobot` extra).
 
 **A trained policy** plugs in by its loader: `--policy MODULE:FACTORY --policy-arg NAME=JSON ... --trained-on DATASET`. The loader
 returns a `C9Actor`: `reset(seed)` and `act(frame)`, where `frame` holds the C9 image keys (uint8 height x width x 3), `observation.state`

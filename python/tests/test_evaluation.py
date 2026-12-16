@@ -426,6 +426,74 @@ def test_gym_action_inverts_c9_vector(sets):
         gym_action(np.zeros(15), layout)
 
 
+def test_on_step_for_sees_every_observation_of_the_episodes_it_asks_for(sets):
+    task, test_set, _ = sets
+    backend = FakeBackend(task=task)
+    seen = {}
+
+    def on_step_for(scenario):
+        if scenario.id != test_set.scenarios[0].id:
+            return None
+        seen[scenario.id] = []
+        return lambda observation, action: seen[scenario.id].append((sorted(observation.images), action.shape))
+
+    report = run(backend, lambda: Scripted(backend.layout), task, test_set, scenarios=test_set.scenarios[:2], on_step_for=on_step_for)
+    assert list(seen) == [test_set.scenarios[0].id]
+    frames = seen[test_set.scenarios[0].id]
+    assert frames and all(keys == sorted(c.observation_key for c in backend.cameras.cameras) for keys, _ in frames)
+    assert all(shape == (len(backend.layout.names),) for _, shape in frames)
+    assert len(frames) == round(report.episodes[0].outcome.duration_s * backend.layout.rate_hz)   # one per step
+
+
+def _evaluate_tool(monkeypatch):
+    pytest.importorskip("mujoco")
+    pytest.importorskip("av")
+    root = pathlib.Path(__file__).resolve().parents[1]
+    monkeypatch.syspath_prepend(str(root))
+    import importlib
+    return importlib.import_module("tools.evaluate")
+
+
+def test_videos_of_the_first_episodes_one_mp4_per_camera(sets, tmp_path, monkeypatch):
+    import av
+    tool = _evaluate_tool(monkeypatch)
+    task, test_set, _ = sets
+    backend = FakeBackend(task=task)
+    switched = []
+    videos = tool.VideoEpisodes(tmp_path, 1, backend.layout.rate_hz, rendering=switched.append)
+
+    def progress(row):
+        videos.finish(row)
+
+    first, second = test_set.scenarios[:2]
+    run(backend, lambda: Scripted(backend.layout), task, test_set, scenarios=[first, second], on_episode=progress,
+        on_step_for=videos.on_step_for)
+    assert switched == [True, False]   # rendering on for the video episode only
+    assert [w["scenario"] for w in videos.written] == [first.id]
+    written = videos.written[0]
+    names = sorted(f"videos/{first.id}/{c.observation_key.rsplit('.', 1)[-1]}.mp4" for c in backend.cameras.cameras)
+    assert written["files"] == names and not (tmp_path / "videos" / second.id).exists()
+    for name in names:
+        with av.open(str(tmp_path / name)) as container:
+            stream = container.streams.video[0]
+            decoded = [frame.to_ndarray(format="rgb24") for frame in container.decode(stream)]
+        assert len(decoded) == written["frames"] > 0
+        assert stream.average_rate == backend.layout.rate_hz
+
+
+def test_a_video_episode_without_images_is_an_error(sets, tmp_path, monkeypatch):
+    tool = _evaluate_tool(monkeypatch)
+    task, test_set, _ = sets
+    backend = FakeBackend(task=task)
+    videos = tool.VideoEpisodes(tmp_path, 1, backend.layout.rate_hz)
+    keep = videos.on_step_for(test_set.scenarios[0])
+    from oa_embodied_ai.gym.interfaces import Observation
+    blank = Observation(images={c.observation_key: None for c in backend.cameras.cameras}, state=np.zeros(len(backend.layout.names)),
+                        time_s=0.0)
+    with pytest.raises(RuntimeError, match="did not render"):
+        keep(blank, np.zeros(len(backend.layout.names)))
+
+
 def test_evaluation_imports_no_simulator_or_learning_framework():
     source = "".join(p.read_text() for p in (pathlib.Path(g.__file__).parent).glob("*.py"))
     for name in ("mujoco", "torch", "lerobot"):
