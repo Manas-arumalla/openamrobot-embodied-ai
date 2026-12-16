@@ -113,7 +113,7 @@ shares apart from what is specific to one:
 | Robot and scene | `conventions.yaml`. A robot folder and a scene file are shared by every task that names them | The scene it names, and through it the robot (now `grocery` with `bp000`) |
 | Episodes | Scenario file format, seed ranges | `tasks/<name>/scenarios/*.json`; the start region in its `task.yaml` |
 | Backend checks | Shapes, timing, placement of every scenario body, repeatability (`conformance.py`) | `task.reset_problems`: the object rests on the environment at reset; the shelf collision probe (optional, in the scene's `scene.yaml`) |
-| Demonstrations | `Policy` | The scripted expert (AG03, PR #16) |
+| Demonstrations | `Policy` | `expert.py`, `expert.yaml` |
 
 - **A new task:** its own folder `config/tasks/<name>/` (task.yaml, gate.yaml, scenarios/). If the grasp-and-lift checks don't fit
   it, it also needs its own success checks and its own expert. The simulator interface and the backends do not change. A task in
@@ -170,6 +170,7 @@ the tests after any change.
 | `tasks/<name>/task.yaml` | **Ours, all of it:** the rules, the same for the expert and the trained policy, loaded by name (`load_task("grocery-pick-lift")`). Its `instruction` says the task in one sentence: the policy gets it, and datasets record it as C9's `task.instruction` (our wording; ACT does not read it, and rewording later revises dataset metadata only). Its `scene` names the scene it runs in. The rules name no body: they use roles (`product`, `fingers`, `left_fingers`, `right_fingers`, `world`, `environment`, `floor_contacts`), bound to the scene's and robot's bodies by `load_task()`. Its `choices` hold the product's start region (offsets from the scene's product start; estimated) and the success values, each with its basis: 3 cm lift (robosuite Lift uses 4 cm at the centre), 1 s hold (longer than the longest hold before a drop in the blind control, 0.6 s), 20 s limit (twice the expert's 10 s) | **Before any run:** the start region is used to write the scenario files. **Each step:** `task.py` ends the episode on success (held 3 cm up for 1 s, touching only the hand), a prohibited collision or a joint-limit violation; the time limit is 20 s | Rules: evaluate again. Start region: write new scenario files | Success values measured; collision rules proposed; start region estimated |
 | `tasks/<name>/gate.yaml` | The pass mark of the task, set before the result is known (`load_gate("grocery-pick-lift")`) | **After all episodes:** `gate.py` gives PASS, FAIL or INCOMPLETE. It needs every test scenario exactly once: 100 episodes, at least 80 % success, no prohibited collision, no joint-limit violation | Judge the results again | From the Gym spec (`09_VIRTUAL_AI_GYM.md`) |
 | `conventions.yaml` | One set of units, quaternion order and frames for every simulator | **Not a switch:** it is a written rule, and each backend converts its own values to match | Change the code as well; editing the file converts nothing | Fixed |
+| `expert.yaml` | **Ours (AG03):** the scripted expert's settings, each under `choices` with its basis: arm, via pose, grasp height, timing, joint limits, IK tolerance | **First step:** the expert plans its path with them | Run `tools/check_expert.py`, then `tools/expert_table.py` on val, then record again | Tuned on the single-hull fingers; re-check after ub #111. The 3 degree margin on joints 2 and 6 is a placeholder until measured on the real arm |
 
 A stand-in is a value we chose until the real one arrives. `manifest.py` records the settings of a run and lists its stand-ins.
 
@@ -184,6 +185,8 @@ A stand-in is a value we chose until the real one arrives. `manifest.py` records
 - Not for reinforcement learning: there is no reward, and one environment runs at a time. Adding it would need a reward computed
   next to the task's success checks, a Gymnasium-style adapter (`terminated` for success or failure, `truncated` for the time
   limit) and many environments at once, best on a GPU backend such as Isaac Lab or MJX.
+- The scripted expert uses the left arm only and reads the true product pose (`privileged`). It plans once and does not react if
+  the product moves.
 - The start region is what the left arm can reach without the lift, not the whole tote.
 
 ### Reading results
@@ -215,9 +218,14 @@ A stand-in is a value we chose until the real one arrives. `manifest.py` records
   filed. The base camera's is its datasheet's, 68 degrees vertical for a 16:10 sensor; the Gym renders it at 640x480, which gives
   83.9 degrees horizontal instead of the sensor's 94 (embodied-ai #24, D5).
 
+- Recorded datasets follow C9 v1, which is Proposed (openamrobot-interfaces, the commit CI pins). `c9_writer.py` converts joint values
+  from radians to degrees with one scale per joint, as the C9 converter (#6) does; signs and zero offsets are not checked against the
+  real arm, so the right gripper opens to negative degrees, as in the model.
+
 ### In progress
 
-- Names: the Gym uses the robot's joint and camera names (`openarm_left_joint1`, `head_camera`). C9 names them differently (`left_joint_1.pos` in degrees, `observation.images.head`); the mapping is C9's adapter profile, applied by the exporter, not by the Gym.
+- C10 on recorded Gym data: the checker (#5) rejects nothing, but without a reviewed C10 policy most checks report NOT_VERIFIED,
+  and C11 trains only when every check but `C10_REAL_EPISODE` passes.
 
 ## Reference
 
@@ -234,9 +242,13 @@ A stand-in is a value we chose until the real one arrives. `manifest.py` records
 | `manifest.py` | `load_scene()`, which reads a scene and the robot pin it is built from as one; the run manifest, including the list of stand-ins in use |
 | `rollout.py` | One episode of a policy on a backend; ends at success, failure or the time limit |
 | `recording.py` | What a recorded step may contain (never `privileged`) |
+| `c9_writer.py` | Writes episodes as a C9 dataset while they run: LeRobot 0.6.1 frames under C9 names (`left_joint_1.pos` in degrees, `observation.images.head`) and one C9 sidecar per episode, checked against the C9 schema. A rejected episode is left out and listed with its reason in `meta/openamrobot/rejected.json`. The only module that uses C9 names; imports LeRobot only when a writer is opened. Also writes the bytes behind every hash a sidecar declares (`meta/openamrobot/artifacts/`, listed in `artifacts.json`) and the dataset identity in `meta/info.json` |
+| `c10_policy.py` | Builds the policy C10 (#5 `oa-c10-check`) checks a Gym dataset against: bounds, profile, identity, artifacts and release pin read from the dataset; values from `config/c10/<source>.yaml` and the task's `max_still_s`. A value chosen for one experiment is passed with a reason and recorded in the policy; the files are not edited for it. `approved: true` is only C10's input flag: the policy says its values are not reviewed |
 | `conformance.py` | Checks every backend must pass |
 | `fake.py` | In-memory backend for tests, no simulator |
 | `backends/mujoco_temp.py` | Temporary MuJoCo backend, until AG02 replaces it |
+| `expert.py` | Scripted expert (RC2-AG03). No simulator imports: the inverse kinematics is passed in. Finds its arm and gripper by the robot's names: the gripper joint from the controller file (`gripper_joints()` in `spec.py`) |
+| `backends/mujoco_ik.py` | Inverse kinematics of one arm on a MuJoCo model, for the expert |
 
 ### Conventions
 
@@ -268,7 +280,15 @@ upperbody-sw pins is accepted, now 4.0.1), the upperbody-sw checkout holds the p
 The checkout is found next to this repository or through `OA_UPPERBODY_SW`. Without them those tests skip, and each skip names the
 tracking issue (`tests/_robot.py`). Set `OA_GYM_REQUIRE_ROBOT=1` in a job that has the robot: a missing robot then fails the run
 instead of skipping. `tools/check_mujoco_temp.py` (also needs Pillow) renders the cameras, measures joint-limit
-overshoot and runs the blind control.
+overshoot and runs the blind control. `tools/check_expert.py` runs the expert and reports success, clearance and joint ranges.
+`tools/expert_table.py` writes the expert's success table, with a replay and a hold-still control and a manifest.
+`tools/record_expert.py` records expert episodes as a C9 dataset; it needs `pip install -e "python[mujoco,lerobot]"` (Python 3.12 or
+later) and openamrobot-interfaces at the commit CI pins, found through `OA_INTERFACES_ROOT`. `--render fast` turns off shadows,
+reflections and the skybox of the temporary backend (`RENDER_MODES` in `backends/mujoco_temp.py`); record and evaluate with the
+same setting. `--backend MODULE:CLASS` records on another MuJoCo backend, with `--backend-arg NAME=JSON` for its arguments (AG02's
+backend: `allow_unlocked=true` while the pin is not in the lock); the robot-configuration bytes are read from the pinned files and
+must match the backend's `model_sha256`.
+`tools/c10_policy.py --dataset <dataset> --out policy.json` writes that dataset's C10 policy; then run #5's `oa-c10-check --dataset-path <dataset> --policy policy.json --c9-schema <interfaces>/schemas/json/c9-lerobot-dataset.schema.json --report report.json`. This is a dummy run: the values are not reviewed, and several are read from the dataset under check. Camera calibration is NOT_VERIFIED unless the dataset was recorded with `--dummy-calibration`, which writes a placeholder residual (not a measurement; not for AG04 or a release). `tools/c11_inputs.py --dataset <dataset> --policy policy.json --manifest manifest.json --config training.yaml` writes C11's input manifest and #5's default training config for that dataset; then run #5's `oa-c11-train --dataset-path <dataset> --policy policy.json --input-manifest manifest.json --config training.yaml --output-dir <fresh folder> --smoke-test --allow-synthetic-eval`. The script needs #5's `oa_embodied_ai.training`, so it runs in #5's environment without `PYTHONPATH` (both PRs install `oa_embodied_ai`), and CI does not run it. C11 trains on Gym data only through `--allow-synthetic-eval`, which excuses `C10_REAL_EPISODE` and nothing else: without `--dummy-calibration` it stops on `C10_CALIBRATION`.
 
 **Build and check the pinned scene.** In the upperbody-sw checkout, run the `build` steps of `config/robots/bp000/robot.yaml`, then
 those of `config/scenes/grocery.yaml` (`load_scene()["build"]` lists both in order). Then, in `python/`:
