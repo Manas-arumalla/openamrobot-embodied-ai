@@ -16,6 +16,16 @@ choices:
     value: 0.035
     owner: AG03
     basis: "measured 8 Dec: pick.py's 0.025 passes the tote by only 2 mm; 0.045 is out of reach"
+  grasp_depth_offset_m:
+    value: 0.01   # m; the grasp point moves this far back along the approach, away from the palm
+    owner: AG03
+    basis: >-
+      measured 18 Dec on the pinned scene (#24, S16): at lift-off the product pivots in the grip about the line between the
+      fingers. With no offset the pivot is 13.5-13.9 deg and the palm ends 0.2-0.64 mm from the product in all 997 AG04 episodes;
+      a learned policy's small errors then touch it. With 0.01 the pivot is about 0.9 deg and the closest palm gap 19.6-20.2 mm
+      (100 train and 50 val scenarios, all successful). Under per-step noise of 0.2 deg and drift of 0.05 deg per step (capped at
+      1 deg) on every arm joint target, 50/50 and 49/50 val succeed with no prohibited contact (no offset: 1 and 10 palm
+      contacts). 0.005 leaves 4.8-5.0 mm
   approach_distance_m:
     value: 0.08
     owner: AG03

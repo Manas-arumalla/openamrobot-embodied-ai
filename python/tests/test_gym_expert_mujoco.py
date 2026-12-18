@@ -49,6 +49,24 @@ def test_picks_from_home_without_clipping(backend, index):
     assert not any(r.clipped for r in episode.records)
 
 
+@pytest.mark.parametrize("index", [0, 1])
+def test_the_palm_keeps_a_margin_from_the_product_through_the_lift(backend, index):
+    """expert.yaml grasp_depth_offset_m: the product pivots in the grip at lift-off; the palm must stay well clear of it, not
+    0.2-0.6 mm as without the offset. 15 mm is a floor under the measured 19.6-20.2 mm, so small changes don't trip it."""
+    import mujoco
+    model, data = backend.model, backend.data
+    def geoms(body):
+        return [g for g in range(model.ngeom)
+                if model.geom_bodyid[g] == model.body(body).id and (model.geom_contype[g] or model.geom_conaffinity[g])]
+    palm, product, fromto, gaps = geoms("openarm_left_ee_base_link"), geoms(TASK.object_body), np.zeros(6), []
+    def gap(observation, action):
+        gaps.append(min(mujoco.mj_geomDistance(model, data, a, b, 0.5, fromto) for a in palm for b in product))
+    expert = ScriptedExpert(backend.layout, MujocoIk(backend))
+    episode = run_episode(backend, expert, sample_scenarios("train", 1, start=index)[0], TASK, on_step=gap)
+    assert evaluate_episode(episode.records, backend.layout, TASK).success
+    assert min(gaps) > 0.015, f"closest palm-product gap {min(gaps) * 1000:.2f} mm"
+
+
 def test_fails_on_a_product_out_of_reach(backend):
     scenario = sample_scenarios("train", 1)[0]
     body = TASK.object_body

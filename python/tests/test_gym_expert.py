@@ -59,8 +59,9 @@ def test_hand_approaches_square_to_the_product_and_raises_straight_up():
     ScriptedExpert(LAYOUT, ik).act(observation(yaw=0.2))
     cfg = load_expert_config()
     positions = np.array([p for p, _ in ik.calls[1:]])   # the first call is the via pose
-    grasp = np.array([0.75, 0.1, 0.895 + cfg.grasp_above_centre_m])
-    np.testing.assert_allclose(positions[0], grasp - cfg.approach_distance_m * np.array([math.cos(0.2), math.sin(0.2), 0]), atol=1e-9)
+    ahead = np.array([math.cos(0.2), math.sin(0.2), 0])
+    grasp = np.array([0.75, 0.1, 0.895 + cfg.grasp_above_centre_m]) - cfg.grasp_depth_offset_m * ahead   # back along the approach
+    np.testing.assert_allclose(positions[0], grasp - cfg.approach_distance_m * ahead, atol=1e-9)
     np.testing.assert_allclose(positions[20], grasp, atol=1e-9)
     np.testing.assert_allclose(positions[-1], grasp + [0, 0, cfg.raise_m], atol=1e-9)
     assert all(np.allclose(q, [math.cos(0.1), 0, 0, math.sin(0.1)]) for _, q in ik.calls[1:])
@@ -72,6 +73,16 @@ def test_actions_stay_inside_tighter_limits_and_the_other_arm_holds():
     assert actions[:, LAYOUT.names.index("openarm_left_joint6")].min() >= math.radians(-20)
     assert np.all(actions >= LAYOUT.lower) and np.all(actions <= LAYOUT.upper)
     assert np.all(actions[:, 8:] == 0.0)
+
+
+@pytest.mark.parametrize("offset", [0.0, 0.01, 0.03])
+def test_the_grasp_point_moves_back_along_the_approach_by_the_depth_offset(offset):
+    ik = RecordingIk()
+    config = replace(load_expert_config(), grasp_depth_offset_m=offset)
+    ScriptedExpert(LAYOUT, ik, config).act(observation(yaw=0.2))
+    grasp = np.array([p for p, _ in ik.calls[1:]])[20]   # the end of the approach line
+    centre = np.array([0.75, 0.1, 0.895 + config.grasp_above_centre_m])
+    np.testing.assert_allclose(grasp, centre - offset * np.array([math.cos(0.2), math.sin(0.2), 0]), atol=1e-9)
 
 
 def test_out_of_reach_holds_still_and_says_why():
@@ -88,6 +99,9 @@ def test_bad_config_is_refused():
         replace(config, side="right")
     with pytest.raises(ValueError, match="phase_s"):
         replace(config, phase_s={"via": 1.0})
+    for offset in (-0.001, config.approach_distance_m):   # back from the centre, and not past the start of the approach
+        with pytest.raises(ValueError, match="grasp_depth_offset_m"):
+            replace(config, grasp_depth_offset_m=offset)
     with pytest.raises(ValueError, match="unknown joint"):
         ScriptedExpert(LAYOUT, RecordingIk(), replace(config, joint_limits_deg={"openarm_left_joint9": [0, 1]}))
 
