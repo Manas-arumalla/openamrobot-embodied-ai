@@ -34,6 +34,7 @@ class ExpertConfig:
     side: str
     via_position: Tuple[float, float, float]
     grasp_above_centre_m: float
+    grasp_depth_offset_m: float
     approach_distance_m: float
     raise_m: float
     open_rad: float
@@ -49,6 +50,9 @@ class ExpertConfig:
             raise ValueError(f"expert side {self.side!r} is not supported, only {sorted(IK_START)}")
         if set(self.phase_s) != set(PHASES) or min(self.phase_s.values()) <= 0:
             raise ValueError(f"phase_s needs a positive time for each of {PHASES}")
+        if not 0.0 <= self.grasp_depth_offset_m < self.approach_distance_m:
+            raise ValueError(f"grasp_depth_offset_m must be at least 0 and less than approach_distance_m "
+                             f"({self.approach_distance_m}), got {self.grasp_depth_offset_m}")
 
 
 def load_expert_config(path: pathlib.Path = CONFIG_DIR / "expert.yaml") -> ExpertConfig:
@@ -113,7 +117,9 @@ class ScriptedExpert:
         cfg = self.config
         yaw = _yaw(object_pose[3:])
         ahead, up = np.array([math.cos(yaw), math.sin(yaw), 0.0]), np.array([0.0, 0.0, 1.0])
-        grasp = object_pose[:3] + cfg.grasp_above_centre_m * up
+        # The grasp point: above the product's centre, and back along the approach by grasp_depth_offset_m, so the palm keeps
+        # its margin when the product pivots in the grip at lift-off (expert.yaml).
+        grasp = object_pose[:3] + cfg.grasp_above_centre_m * up - cfg.grasp_depth_offset_m * ahead
         fractions = np.linspace(0.0, 1.0, LINE_POINTS)
         elbow_bent = np.array(IK_START[cfg.side])
         via = self._solve("via", np.array(cfg.via_position), 0.0, elbow_bent)
