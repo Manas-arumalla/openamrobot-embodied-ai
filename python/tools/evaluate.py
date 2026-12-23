@@ -37,6 +37,7 @@ from datetime import datetime, timezone
 import numpy as np
 
 from oa_embodied_ai.evaluation.closed_loop import evaluate
+from oa_embodied_ai.evaluation.machine import machine_details
 from oa_embodied_ai.evaluation.trained_policy import C9Policy, read_dataset
 from oa_embodied_ai.gym.backends.mujoco_temp import RENDER_MODES
 from oa_embodied_ai.gym.backends.mujoco_ik import MujocoIk
@@ -240,6 +241,7 @@ def main(argv=None):
     report = evaluate(backend, make_policy, scenario_set, task, backend.layout, gate, label, policy_settings=settings,
                       extra_stand_ins=stand_ins, scenarios=scenarios, on_episode=progress, trained_on=trained,
                       on_step_for=None if videos is None else videos.on_step_for)
+    report.manifest["machine"] = machine_details()   # before backend.close(): it reads the renderer the episodes used
     report.manifest["images_rendered"] = images_rendered
     report.manifest["test_run_started"] = started_record
     report.manifest["render"] = args.render

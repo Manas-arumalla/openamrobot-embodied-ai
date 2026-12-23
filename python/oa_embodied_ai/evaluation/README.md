@@ -12,6 +12,7 @@ Gym's own checks (`gym/task.py`), and gives the gate verdict.
 |---|---|
 | `closed_loop.py` | `evaluate(backend, make_policy, scenario_set, task, layout, gate, label, policy_rate_hz=None, trained_on=None)` returns a `Report`; `Report.write(folder)` writes `report.json` and `episodes.csv` |
 | `trained_policy.py` | A policy trained on a C9 dataset, in the Gym: `read_dataset(path)` and `check_trained_on` (the dataset against the backend), `C9Policy` (a `Policy` around a `C9Actor`), `gym_action` (C9 degrees back to the layout's radians) |
+| `machine.py` | `machine_details()`: the machine an evaluation ran on, for the manifest |
 | `gate.py` | `judge`: PASS, FAIL or INCOMPLETE against the task's gate (`gym/config/tasks/<name>/gate.yaml`, read by `gym.gate.load_gate`), and `wilson_interval` for the success rate |
 
 - **One episode per scenario, in file order**, through `gym.rollout.run_episode`. `make_policy` is called once per episode.
@@ -35,6 +36,9 @@ Gym's own checks (`gym/task.py`), and gives the gate verdict.
   which dataset, its `info.json` hash and `same_model_as_backend`.
 - **No simulator or learning framework is imported here.** The backend and the policy are passed in. The evaluator renders whatever
   the backend renders, because ACT uses images.
+- **The machine is in the report:** `tools/evaluate.py` writes the manifest's `machine` (`machine.py`): OS, processor, Python, PyTorch,
+  NumPy and MuJoCo versions, the CUDA device if PyTorch used one, and the graphics card and driver that drew the images. The same
+  checkpoint gave 46, 47 and 49 of 50 on three machines (#24), so compare results only with this next to them.
 - **Imports go one way:** `training` -> `evaluation` -> `gym`. The gym never imports this package.
 - **Run it:** `tools/evaluate.py --task NAME --policy expert|hold --split val|test --out DIR` (needs MuJoCo; the task defaults to
   `grocery-pick-lift`). Build and debug on val; the test set is run once per policy, at the end, and needs `--final`.

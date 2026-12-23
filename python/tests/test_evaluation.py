@@ -5,13 +5,16 @@ import csv
 import functools
 import json
 import pathlib
+import platform
 import re
+import sys
 from dataclasses import replace
 
 import numpy as np
 import pytest
 
 from oa_embodied_ai.evaluation import gate as g
+from oa_embodied_ai.evaluation import machine
 from oa_embodied_ai.evaluation.closed_loop import evaluate
 from oa_embodied_ai.evaluation.gate import wilson_interval
 from oa_embodied_ai.evaluation.trained_policy import (GYM_MANIFEST, INFO, SOURCE_PROFILE, check_trained_on, gym_action,
@@ -593,6 +596,44 @@ def test_the_start_file_is_created_never_replaced(tmp_path, monkeypatch):
     with pytest.raises(FileExistsError):
         tool.start_test_run(tmp_path / "out", {"label": "second"})
     assert json.loads((tmp_path / "out" / tool.STARTED).read_text()) == {"label": "first"}
+
+
+def test_the_report_names_the_machine_it_ran_on(sets, tmp_path, monkeypatch):
+    tool, task = _evaluate_tool(monkeypatch), sets[0]
+    monkeypatch.setattr(tool, "open_backend", lambda spec, arguments: FakeBackend(task=task))
+    assert tool.main(["--policy", "hold", "--split", "val", "--count", "1", "--videos", "0", "--out", str(tmp_path)]) == 0
+    found = json.loads((tmp_path / "report.json").read_text())["manifest"]["machine"]
+    import mujoco
+    assert (found["numpy"], found["mujoco"], found["python"]) == (np.__version__, mujoco.__version__, platform.python_version())
+    assert found["os"] and found["architecture"] == platform.machine() and found["cpu"]
+    assert platform.node() not in json.dumps(found) or not platform.node()   # nobody's host name in a posted report
+
+
+def test_the_renderer_is_the_one_that_drew_the_images_and_null_without_one():
+    mujoco = pytest.importorskip("mujoco")
+    try:
+        context = mujoco.GLContext(16, 16)
+        context.make_current()
+    except Exception as error:
+        pytest.skip(f"no OpenGL context on this machine: {error}")
+    from OpenGL import GL
+    try:
+        found = machine.machine_details()["renderer"]
+        assert found == {"device": GL.glGetString(GL.GL_RENDERER).decode(), "driver": GL.glGetString(GL.GL_VERSION).decode()}
+    finally:
+        context.free()
+    assert machine.machine_details()["renderer"] is None
+
+
+def test_unreadable_machine_facts_do_not_cost_the_report(monkeypatch):
+    def broken(*args, **kwargs):
+        raise OSError("not readable")
+
+    monkeypatch.setattr("builtins.open", broken)
+    monkeypatch.setitem(sys.modules, "OpenGL", None)   # as if PyOpenGL were not installed
+    monkeypatch.setitem(sys.modules, "torch", None)
+    details = machine.machine_details()
+    assert details["renderer"] is None and details["torch"] is None and details["cuda_device"] is None and details["numpy"]
 
 
 def test_evaluation_imports_no_simulator_or_learning_framework():
