@@ -37,7 +37,8 @@ Gym's own checks (`gym/task.py`), and gives the gate verdict.
 - **No simulator or learning framework is imported here.** The backend and the policy are passed in. The evaluator renders whatever
   the backend renders, because ACT uses images.
 - **The machine is in the report:** `tools/evaluate.py` writes the manifest's `machine` (`machine.py`): OS, processor, Python, PyTorch,
-  NumPy and MuJoCo versions, the CUDA device if PyTorch used one, and the graphics card and driver that drew the images. The same
+  NumPy and MuJoCo versions, the CUDA device if PyTorch used one, and the graphics card and driver that drew the images. If reading
+  them fails, `machine` is null, `machine_error` says why, and the report is still written. The same
   checkpoint gave 46, 47 and 49 of 50 on three machines (#24), so compare results only with this next to them.
 - **Imports go one way:** `training` -> `evaluation` -> `gym`. The gym never imports this package.
 - **Run it:** `tools/evaluate.py --task NAME --policy expert|hold --split val|test --out DIR` (needs MuJoCo; the task defaults to

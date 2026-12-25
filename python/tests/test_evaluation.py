@@ -609,6 +609,20 @@ def test_the_report_names_the_machine_it_ran_on(sets, tmp_path, monkeypatch):
     assert platform.node() not in json.dumps(found) or not platform.node()   # nobody's host name in a posted report
 
 
+def test_the_report_is_written_when_the_machine_cannot_be_read(sets, tmp_path, monkeypatch):
+    tool, task = _evaluate_tool(monkeypatch), sets[0]
+    monkeypatch.setattr(tool, "open_backend", lambda spec, arguments: FakeBackend(task=task))
+
+    def broken():
+        raise RuntimeError("no such device")
+
+    monkeypatch.setattr(tool, "machine_details", broken)
+    assert tool.main(["--policy", "hold", "--split", "val", "--count", "1", "--videos", "0", "--out", str(tmp_path)]) == 0
+    report = json.loads((tmp_path / "report.json").read_text())
+    assert report["manifest"]["machine"] is None and report["manifest"]["machine_error"] == "RuntimeError: no such device"
+    assert report["episodes"] == 1 and (tmp_path / "episodes.csv").is_file()
+
+
 def test_the_renderer_is_the_one_that_drew_the_images_and_null_without_one():
     mujoco = pytest.importorskip("mujoco")
     try:
